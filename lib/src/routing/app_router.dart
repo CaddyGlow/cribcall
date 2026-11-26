@@ -20,17 +20,26 @@ final rootNavigatorKey = GlobalKey<NavigatorState>();
 final routerProvider = Provider<GoRouter>((ref) {
   return GoRouter(
     navigatorKey: rootNavigatorKey,
-    initialLocation: AppRoutes.monitor,
+    initialLocation: '/',
     debugLogDiagnostics: true,
     routes: [
+      GoRoute(
+        path: '/',
+        redirect: (context, state) async {
+          final session = await ref.read(appSessionProvider.future);
+          return session.lastRole == DeviceRole.monitor
+              ? AppRoutes.monitor
+              : AppRoutes.listener;
+        },
+      ),
       // Shell route wrapping both tabs
       ShellRoute(
         builder: (context, state, child) {
           // Determine initial tab and whether to show pairing drawer
-          final showPairingDrawer =
-              state.uri.path == AppRoutes.monitorPairing;
-          final initialIndex =
-              state.uri.path.startsWith(AppRoutes.monitor) ? 0 : 1;
+          final showPairingDrawer = state.uri.path == AppRoutes.monitorPairing;
+          final initialIndex = state.uri.path.startsWith(AppRoutes.monitor)
+              ? 0
+              : 1;
 
           return RoleSelectionShell(
             initialIndex: initialIndex,
@@ -41,32 +50,22 @@ final routerProvider = Provider<GoRouter>((ref) {
         routes: [
           GoRoute(
             path: AppRoutes.monitor,
-            pageBuilder: (context, state) => const NoTransitionPage(
-              child: _MonitorPlaceholder(),
-            ),
+            pageBuilder: (context, state) =>
+                const NoTransitionPage(child: _MonitorPlaceholder()),
           ),
           GoRoute(
             path: AppRoutes.monitorPairing,
-            pageBuilder: (context, state) => const NoTransitionPage(
-              child: _MonitorPlaceholder(),
-            ),
+            pageBuilder: (context, state) =>
+                const NoTransitionPage(child: _MonitorPlaceholder()),
           ),
           GoRoute(
             path: AppRoutes.listener,
-            pageBuilder: (context, state) => const NoTransitionPage(
-              child: _ListenerPlaceholder(),
-            ),
+            pageBuilder: (context, state) =>
+                const NoTransitionPage(child: _ListenerPlaceholder()),
           ),
         ],
       ),
     ],
-    redirect: (context, state) {
-      // Redirect root to monitor
-      if (state.uri.path == '/') {
-        return AppRoutes.monitor;
-      }
-      return null;
-    },
   );
 });
 
@@ -115,23 +114,12 @@ class _RoleSelectionShellState extends ConsumerState<RoleSelectionShell> {
 
     if (!mounted) return;
 
-    setState(() {
-      // Only restore from session if we weren't navigated here explicitly
-      if (widget.initialIndex == 0 && session.lastRole == DeviceRole.listener) {
-        _selectedIndex = 1;
-      }
-      _sessionRestored = true;
-    });
-
     // Restore monitoring status
     ref
         .read(monitoringStatusProvider.notifier)
         .restoreFromSession(session.monitoringEnabled);
 
-    // Restore role
-    if (session.lastRole != null) {
-      ref.read(roleProvider.notifier).restoreFromSession(session.lastRole);
-    }
+    setState(() => _sessionRestored = true);
   }
 
   void _onTabSelected(int index) {
@@ -146,17 +134,18 @@ class _RoleSelectionShellState extends ConsumerState<RoleSelectionShell> {
   @override
   Widget build(BuildContext context) {
     // Keep roleProvider in sync
-    final currentRole =
-        _selectedIndex == 0 ? DeviceRole.monitor : DeviceRole.listener;
+    final currentRole = _selectedIndex == 0
+        ? DeviceRole.monitor
+        : DeviceRole.listener;
 
-    if (_sessionRestored) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final role = ref.read(roleProvider);
-        if (role != currentRole) {
-          ref.read(roleProvider.notifier).select(currentRole);
-        }
-      });
-    }
+    if (!_sessionRestored) return const SizedBox.shrink();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final role = ref.read(roleProvider);
+      if (role != currentRole) {
+        ref.read(roleProvider.notifier).select(currentRole);
+      }
+    });
 
     return RoleSelectionPage(
       selectedIndex: _selectedIndex,

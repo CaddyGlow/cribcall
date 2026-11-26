@@ -33,19 +33,11 @@ class MonitorStreamSession {
   }
 }
 
-enum MonitorStreamStatus {
-  starting,
-  connecting,
-  streaming,
-  ended,
-  error,
-}
+enum MonitorStreamStatus { starting, connecting, streaming, ended, error }
 
 /// State for the monitor streaming controller.
 class MonitorStreamingState {
-  const MonitorStreamingState({
-    this.activeSessions = const {},
-  });
+  const MonitorStreamingState({this.activeSessions = const {}});
 
   /// Map of sessionId -> session info
   final Map<String, MonitorStreamSession> activeSessions;
@@ -59,12 +51,13 @@ class MonitorStreamingState {
   }
 
   bool hasSession(String sessionId) => activeSessions.containsKey(sessionId);
-  MonitorStreamSession? getSession(String sessionId) => activeSessions[sessionId];
+  MonitorStreamSession? getSession(String sessionId) =>
+      activeSessions[sessionId];
 }
 
 /// Callback to send messages to a specific connection.
-typedef SendToConnection = Future<void> Function(
-    String connectionId, ControlMessage message);
+typedef SendToConnection =
+    Future<void> Function(String connectionId, ControlMessage message);
 
 /// Controller for managing WebRTC streaming sessions on the monitor side.
 class MonitorStreamingController extends Notifier<MonitorStreamingState> {
@@ -88,11 +81,18 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     required String connectionId,
     required String mediaType,
   }) async {
-    _log('Stream request: session=$sessionId connection=$connectionId media=$mediaType');
+    _log(
+      'Stream request: session=$sessionId connection=$connectionId media=$mediaType',
+    );
 
     if (state.hasSession(sessionId)) {
       _log('Session already exists: $sessionId');
-      await _sendResponse(connectionId, sessionId, false, 'Session already exists');
+      await _sendResponse(
+        connectionId,
+        sessionId,
+        false,
+        'Session already exists',
+      );
       return;
     }
 
@@ -108,15 +108,22 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
       activeSessions: {...state.activeSessions, sessionId: session},
     );
 
-    // Send acceptance response
-    await _sendResponse(connectionId, sessionId, true, null);
-
     // Create WebRTC session
     try {
       await _createWebRtcSession(sessionId, connectionId, mediaType);
     } catch (e) {
+      if (!state.hasSession(sessionId)) return;
       _log('Error creating WebRTC session: $e');
-      await _endSession(sessionId, 'WebRTC initialization failed: $e');
+      final reason = mediaType == 'audio_dual_video'
+          ? 'Could not open both cameras together. Try Watch video.'
+          : mediaType == 'audio_video'
+          ? 'Open CribCall on the monitor and allow camera access. If the camera is busy, close the other camera app and try again.'
+          : 'Could not start audio on the monitor.';
+      try {
+        await _sendResponse(connectionId, sessionId, false, reason);
+      } finally {
+        await _endSession(sessionId, reason, notifyViewer: false);
+      }
     }
   }
 
@@ -137,7 +144,8 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     final webrtcSession = MonitorWebRtcSession(
       sessionId: sessionId,
       mediaType: mediaType,
-      onIceCandidate: (candidate) => _sendIceCandidate(connectionId, sessionId, candidate),
+      onIceCandidate: (candidate) =>
+          _sendIceCandidate(connectionId, sessionId, candidate),
       onConnectionState: (state) => _onConnectionState(sessionId, state),
       audioDataProvider: audioDataProvider,
     );
@@ -146,12 +154,23 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
 
     // Initialize and capture media
     await webrtcSession.initialize();
+    if (webrtcSession.isDisposed) return;
 
     // Update status to connecting
     _updateSessionStatus(sessionId, MonitorStreamStatus.connecting);
 
     // Create and send offer
     final sdp = await webrtcSession.createOffer();
+    if (webrtcSession.isDisposed) return;
+    await _sendResponse(
+      connectionId,
+      sessionId,
+      true,
+      null,
+      canSwitchCamera: webrtcSession.canSwitchCamera,
+      canWatchBoth: webrtcSession.canWatchBoth,
+    );
+    if (webrtcSession.isDisposed) return;
     await _sendOffer(connectionId, sessionId, sdp);
 
     _log('WebRTC offer sent for session: $sessionId');
@@ -213,30 +232,49 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     }
   }
 
-  /// Handle end stream request from listener.
+  Future<void> switchCamera(
+    String connectionId,
+    SwitchCameraMessage request,
+  ) async {
+    final sessionId = request.sessionId;
+    final session = state.getSession(sessionId);
+    if (session?.connectionId != connectionId ||
+        session?.mediaType != 'audio_video') {
+      return;
+    }
+    final success = await _webrtcSessions[sessionId]?.switchCamera() ?? false;
+    if (state.hasSession(sessionId)) {
+      await _sendToConnection?.call(
+        connectionId,
+        CameraSwitchedMessage(sessionId, request.requestId, success),
+      );
+    }
+  }
+
   Future<void> handleEndStream({required String sessionId}) async {
     _log('End stream request: $sessionId');
     await _endSession(sessionId, null);
   }
 
   /// End a streaming session.
-  Future<void> _endSession(String sessionId, String? error) async {
+  Future<void> _endSession(
+    String sessionId,
+    String? error, {
+    bool notifyViewer = true,
+  }) async {
     _log('Ending session: $sessionId error=$error');
 
     final session = state.getSession(sessionId);
     if (session == null) return;
 
-    // Dispose WebRTC session
     final webrtcSession = _webrtcSessions.remove(sessionId);
-    await webrtcSession?.dispose();
-
-    // Send end stream message
-    await _sendEndStream(session.connectionId, sessionId);
-
-    // Update state
-    final sessions = Map<String, MonitorStreamSession>.from(state.activeSessions);
+    final sessions = Map<String, MonitorStreamSession>.from(
+      state.activeSessions,
+    );
     sessions.remove(sessionId);
     state = state.copyWith(activeSessions: sessions);
+    await webrtcSession?.dispose();
+    if (notifyViewer) await _sendEndStream(session.connectionId, sessionId);
   }
 
   /// End all sessions for a specific connection (when client disconnects).
@@ -269,12 +307,16 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     String connectionId,
     String sessionId,
     bool accepted,
-    String? reason,
-  ) async {
+    String? reason, {
+    bool canSwitchCamera = false,
+    bool canWatchBoth = false,
+  }) async {
     final message = StartStreamResponseMessage(
       sessionId: sessionId,
       accepted: accepted,
       reason: reason,
+      canSwitchCamera: canSwitchCamera,
+      canWatchBoth: canWatchBoth,
     );
     await _sendToConnection?.call(connectionId, message);
   }
@@ -293,7 +335,10 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     String sessionId,
     Map<String, dynamic> candidate,
   ) async {
-    final message = WebRtcIceMessage(sessionId: sessionId, candidate: candidate);
+    final message = WebRtcIceMessage(
+      sessionId: sessionId,
+      candidate: candidate,
+    );
     await _sendToConnection?.call(connectionId, message);
   }
 
@@ -336,17 +381,23 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
 
       // Poll for stream if not immediately available
       if (stream == null) {
-        _log('_createResilientAudioStream: waiting for stream (attempt ${reconnectCount + 1})');
+        _log(
+          '_createResilientAudioStream: waiting for stream (attempt ${reconnectCount + 1})',
+        );
         for (var i = 0; i < 50; i++) {
           await Future.delayed(const Duration(milliseconds: 100));
           stream = ref.read(audioCaptureProvider.notifier).rawAudioStream;
           if (stream != null) {
-            _log('_createResilientAudioStream: stream available after ${i * 100}ms');
+            _log(
+              '_createResilientAudioStream: stream available after ${i * 100}ms',
+            );
             break;
           }
         }
         if (stream == null) {
-          _log('_createResilientAudioStream: stream not available after 5s, retrying...');
+          _log(
+            '_createResilientAudioStream: stream not available after 5s, retrying...',
+          );
           reconnectCount++;
           continue;
         }
@@ -364,7 +415,9 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
       }
 
       // Stream ended - this happens when audio capture restarts
-      _log('_createResilientAudioStream: stream ended after $packetCount packets, reconnecting...');
+      _log(
+        '_createResilientAudioStream: stream ended after $packetCount packets, reconnecting...',
+      );
       reconnectCount++;
 
       // Small delay before reconnecting to avoid tight loop
@@ -378,5 +431,5 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
 /// Provider for the monitor streaming controller.
 final monitorStreamingProvider =
     NotifierProvider<MonitorStreamingController, MonitorStreamingState>(
-  MonitorStreamingController.new,
-);
+      MonitorStreamingController.new,
+    );

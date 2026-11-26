@@ -253,7 +253,7 @@ class AudioCaptureService : Service() {
         Log.i(logTag, "Started audio capture, bufferSize=$audioBufferSize")
 
         thread(name = "AudioCaptureThread") {
-            val buffer = ShortArray(audioBufferSize / 2)
+            val buffer = ShortArray(320) // 20 ms at 16 kHz, independent of the hardware buffer
             val handler = Handler(Looper.getMainLooper())
 
             while (isRecording) {

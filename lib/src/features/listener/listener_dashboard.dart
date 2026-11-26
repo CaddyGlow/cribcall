@@ -7,20 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../control/control_client.dart' as client;
 import '../../control/control_service.dart';
 import '../../domain/models.dart';
-import '../../identity/device_identity.dart';
 import '../../sound/audio_playback.dart';
 import '../../state/app_state.dart';
 import '../../state/connected_monitor_settings.dart';
-import '../../theme.dart';
-import '../../util/format_utils.dart';
 import '../../webrtc/webrtc_controller.dart';
-import '../shared/widgets/widgets.dart';
 import 'listener_pin_page.dart';
 import 'listener_scan_qr_page.dart';
-import 'widgets/widgets.dart';
+import 'widgets/monitor_settings_sheet.dart';
+import 'widgets/live_video.dart';
 
-/// Listener dashboard - orchestrator for displaying paired monitors
-/// with inline playback and per-monitor settings.
 class ListenerDashboard extends ConsumerStatefulWidget {
   const ListenerDashboard({super.key});
 
@@ -29,65 +24,40 @@ class ListenerDashboard extends ConsumerStatefulWidget {
 }
 
 class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
-  String? _activeMonitorId;
+  String? _pendingMonitor;
+  bool _addingMonitor = false;
+  bool _switchingCamera = false;
   StreamSubscription<Uint8List>? _audioDataSubscription;
   AudioPlaybackService? _audioPlayback;
-  ProviderSubscription<AsyncValue<ListenerSettings>>? _listenerSettingsSub;
+  Future<bool>? _startingPlayback;
   Timer? _pinTimer;
-  bool _startingPlayback = false;
-  bool _sessionRestoreAttempted = false;
 
   @override
   void initState() {
     super.initState();
     _initAudioPlayback();
-    _listenerSettingsSub = ref.listenManual<AsyncValue<ListenerSettings>>(
-      listenerSettingsProvider,
-      (previous, next) {
-        final settings = next.asData?.value;
-        if (settings != null) {
-          _applyPlaybackVolume(settings.playbackVolume);
-        }
-      },
-    );
-    _applyCurrentPlaybackVolume();
-    _attemptSessionRestore();
+    ref.listenManual(listenerSettingsProvider, (_, next) {
+      final volume = next.asData?.value.playbackVolume;
+      if (volume != null) _applyPlaybackVolume(volume);
+    });
+    _restoreConnection();
   }
 
-  /// Attempt to reconnect to the last connected monitor on startup.
-  Future<void> _attemptSessionRestore() async {
-    if (_sessionRestoreAttempted) return;
-    _sessionRestoreAttempted = true;
-
+  Future<void> _restoreConnection() async {
     final session = await ref.read(appSessionProvider.future);
-    final lastMonitorId = session.lastConnectedMonitorId;
-    if (lastMonitorId == null) return;
-
-    // Wait for trusted monitors and identity to be available
+    if (!mounted || session.lastConnectedMonitorId == null) return;
     final monitors = await ref.read(trustedMonitorsProvider.future);
-    final identity = await ref.read(identityProvider.future);
-
+    if (!mounted ||
+        _pendingMonitor != null ||
+        ref.read(controlClientProvider).status != ControlClientStatus.idle) {
+      return;
+    }
     final monitor = monitors
-        .where((m) => m.remoteDeviceId == lastMonitorId)
+        .where((m) => m.remoteDeviceId == session.lastConnectedMonitorId)
         .firstOrNull;
     if (monitor == null) return;
-
-    // Check if we can find the monitor via mDNS
-    final advertisements = ref.read(discoveredMonitorsProvider);
-    final ad = advertisements
-        .where((a) => a.remoteDeviceId == lastMonitorId)
-        .firstOrNull;
-    if (ad == null) return;
-
-    // Auto-reconnect
-    if (!mounted) return;
-    await ref
-        .read(controlClientProvider.notifier)
-        .connectToMonitor(
-          advertisement: ad,
-          monitor: monitor,
-          identity: identity,
-        );
+    final target = _targetFor(monitor, ref.read(discoveredMonitorsProvider));
+    if (target != null) await _connect(monitor, target, mediaType: null);
   }
 
   void _initAudioPlayback() {
@@ -97,37 +67,38 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
         .listen(_onAudioData);
   }
 
-  void _onAudioData(Uint8List data) {
-    if (_audioPlayback == null ||
-        (!_audioPlayback!.isRunning && !_startingPlayback)) {
-      _audioPlayback ??= AudioPlaybackService();
-      _startingPlayback = true;
-      _audioPlayback!.start().then((_) {
-        _startingPlayback = false;
-        _applyCurrentPlaybackVolume();
-      });
+  Future<void> _onAudioData(Uint8List data) async {
+    final player = _audioPlayback ??= AudioPlaybackService();
+    if (!player.isRunning) {
+      if (_startingPlayback != null) return;
+      _startingPlayback = player.start();
+      final ready = await _startingPlayback!;
+      _startingPlayback = null;
+      if (!mounted || player != _audioPlayback) {
+        await player.stop();
+        return;
+      }
+      if (!ready) {
+        await ref.read(streamingProvider.notifier).endStream();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not open the audio output.')),
+          );
+        }
+        return;
+      }
+      _applyPlaybackVolume(
+        ref.read(listenerSettingsProvider).asData?.value.playbackVolume ?? 100,
+      );
     }
-    _applyCurrentPlaybackVolume();
-    _audioPlayback?.write(data);
+    await player.write(data);
   }
 
-  void _startPinTimer() {
-    _pinTimer?.cancel();
-    _pinTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      ref.read(streamingProvider.notifier).pinStream();
-    });
-  }
-
-  void _stopPinTimer() {
+  void _stopPlayback() {
     _pinTimer?.cancel();
     _pinTimer = null;
-  }
-
-  void _applyCurrentPlaybackVolume() {
-    final settings = ref.read(listenerSettingsProvider).asData?.value;
-    if (settings != null) {
-      _applyPlaybackVolume(settings.playbackVolume);
-    }
+    _audioPlayback?.stop();
+    _audioPlayback = null;
   }
 
   void _applyPlaybackVolume(int volumePercent) {
@@ -137,201 +108,22 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
 
   @override
   void dispose() {
-    _stopPinTimer();
     _audioDataSubscription?.cancel();
-    _audioPlayback?.stop();
-    _listenerSettingsSub?.close();
+    _stopPlayback();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final advertisements = ref.watch(discoveredMonitorsProvider);
-    final trustedMonitors = ref.watch(trustedMonitorsProvider);
-    final identity = ref.watch(identityProvider);
-    final pinned = trustedMonitors.maybeWhen(
-      data: (list) => list,
-      orElse: () => <TrustedMonitor>[],
-    );
-
-    // Get control client state for connection status
-    final controlClientState = ref.watch(controlClientProvider);
-    final connectedMonitorId = controlClientState.remoteDeviceId;
-    final isControlConnected =
-        controlClientState.status == ControlClientStatus.connected;
-    final isControlConnecting =
-        controlClientState.status == ControlClientStatus.connecting;
-
-    // Separate trusted from discovered
-    final trustedData = <MonitorItemData>[];
-    final discoveredData = <MonitorItemData>[];
-    _buildMonitorLists(
-      advertisements,
-      pinned,
-      trustedData,
-      discoveredData,
-      connectedMonitorId: connectedMonitorId,
-      isControlConnected: isControlConnected,
-      isControlConnecting: isControlConnecting,
-    );
-
-    // Manage pin timer based on streaming state
-    final streamState = ref.watch(streamingProvider);
-    final isStreaming = streamState.status == StreamingStatus.connected;
-    if (isStreaming && _pinTimer == null) {
-      _startPinTimer();
-    } else if (!isStreaming) {
-      _stopPinTimer();
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Header with settings button
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              'Listener controls',
-              style: Theme.of(
-                context,
-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            IconButton(
-              onPressed: () => _showNoiseSettingsDrawer(context),
-              icon: const Icon(Icons.tune, size: 22),
-              tooltip: 'Noise detection settings',
-              style: IconButton.styleFrom(
-                backgroundColor: AppColors.primary.withValues(alpha: 0.1),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        // Trusted monitors card
-        _buildTrustedMonitorsCard(context, trustedData, identity, pinned),
-        const SizedBox(height: 14),
-
-        // Discovery & pairing card
-        _buildDiscoveryCard(context, discoveredData),
-      ],
-    );
-  }
-
-  void _buildMonitorLists(
-    List<MdnsAdvertisement> advertisements,
-    List<TrustedMonitor> pinned,
-    List<MonitorItemData> trustedData,
-    List<MonitorItemData> discoveredData, {
-    String? connectedMonitorId,
-    bool isControlConnected = false,
-    bool isControlConnecting = false,
-  }) {
-    // Process discovered advertisements
-    for (final ad in advertisements) {
-      final pinnedMonitor = pinned.cast<TrustedMonitor?>().firstWhere(
-        (p) => p?.remoteDeviceId == ad.remoteDeviceId,
-        orElse: () => null,
-      );
-      final isTrusted = pinnedMonitor != null;
-      final isThisConnected =
-          isControlConnected && connectedMonitorId == ad.remoteDeviceId;
-      final isThisConnecting =
-          isControlConnecting && connectedMonitorId == ad.remoteDeviceId;
-
-      final data = MonitorItemData(
-        remoteDeviceId: ad.remoteDeviceId,
-        name: ad.monitorName,
-        status: 'Online',
-        lastNoiseEpochMs: pinnedMonitor?.lastNoiseEpochMs,
-        lastSeenEpochMs: pinnedMonitor?.lastSeenEpochMs,
-        fingerprint: ad.certFingerprint,
-        trusted: isTrusted,
-        trustedMonitor: pinnedMonitor,
-        lastKnownIp: ad.ip ?? pinnedMonitor?.lastKnownIp,
-        advertisement: ad,
-        connectTarget: ad,
-        isConnected: isThisConnected,
-        isConnecting: isThisConnecting,
-        onConnect: isTrusted
-            ? () => _handleConnect(ad.remoteDeviceId, ad, pinnedMonitor, ad)
-            : null,
-        onDisconnect: isThisConnected ? _handleDisconnect : null,
-        onListen: isThisConnected
-            ? () => ref.read(streamingProvider.notifier).requestStream()
-            : null,
-        onStop: _handleStop,
-        onForget: isTrusted
-            ? () => _forgetMonitor(pinnedMonitor, advertisement: ad)
-            : null,
-        onPair: () => _showPairSheet(ad),
-        onSettings: isTrusted
-            ? () => showMonitorSettingsSheet(
-                context,
-                remoteDeviceId: ad.remoteDeviceId,
-                monitorName: ad.monitorName,
-              )
-            : null,
-      );
-
-      if (isTrusted) {
-        trustedData.add(data);
-      } else {
-        discoveredData.add(data);
-      }
-    }
-
-    // Add offline pinned monitors
-    for (final monitor in pinned) {
-      if (advertisements.any(
-        (ad) => ad.remoteDeviceId == monitor.remoteDeviceId,
-      )) {
-        continue;
-      }
-      final fallback = _fallbackAdvertisement(monitor);
-      final isThisConnected =
-          isControlConnected && connectedMonitorId == monitor.remoteDeviceId;
-      final isThisConnecting =
-          isControlConnecting && connectedMonitorId == monitor.remoteDeviceId;
-
-      trustedData.add(
-        MonitorItemData(
-          remoteDeviceId: monitor.remoteDeviceId,
-          name: monitor.monitorName,
-          status: 'Offline',
-          lastNoiseEpochMs: monitor.lastNoiseEpochMs,
-          lastSeenEpochMs: monitor.lastSeenEpochMs,
-          fingerprint: monitor.certFingerprint,
-          trusted: true,
-          trustedMonitor: monitor,
-          lastKnownIp: monitor.lastKnownIp,
-          advertisement: null,
-          connectTarget: fallback,
-          isConnected: isThisConnected,
-          isConnecting: isThisConnecting,
-          onConnect: fallback != null
-              ? () => _handleConnect(
-                  monitor.remoteDeviceId,
-                  null,
-                  monitor,
-                  fallback,
-                )
-              : null,
-          onDisconnect: isThisConnected ? _handleDisconnect : null,
-          onListen: isThisConnected
-              ? () => ref.read(streamingProvider.notifier).requestStream()
-              : null,
-          onStop: _handleStop,
-          onForget: () => _forgetMonitor(monitor, advertisement: fallback),
-          onSettings: () => showMonitorSettingsSheet(
-            context,
-            remoteDeviceId: monitor.remoteDeviceId,
-            monitorName: monitor.monitorName,
-          ),
-        ),
-      );
-    }
+  MdnsAdvertisement? _targetFor(
+    TrustedMonitor monitor,
+    List<MdnsAdvertisement> nearby,
+  ) {
+    return nearby
+            .where(
+              (ad) =>
+                  ad.remoteDeviceId == monitor.remoteDeviceId && ad.ip != null,
+            )
+            .firstOrNull ??
+        _fallbackAdvertisement(monitor);
   }
 
   MdnsAdvertisement? _fallbackAdvertisement(TrustedMonitor monitor) {
@@ -375,7 +167,12 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
           ),
         ) ??
         false;
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
+    if (ref.read(controlClientProvider).remoteDeviceId ==
+        monitor.remoteDeviceId) {
+      await _disconnect();
+      if (!mounted) return;
+    }
 
     final identity = ref.read(identityProvider).asData?.value;
     final target = advertisement ?? _fallbackAdvertisement(monitor);
@@ -410,357 +207,367 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
     );
   }
 
-  /// Connect to a monitor's control server (for receiving notifications).
-  Future<void> _handleConnect(
-    String remoteDeviceId,
-    MdnsAdvertisement? advertisement,
-    TrustedMonitor trustedMonitor,
-    MdnsAdvertisement connectTarget,
-  ) async {
-    final identity = ref.read(identityProvider);
-
-    if (!identity.hasValue) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Loading device identity; try again in a moment'),
-        ),
-      );
-      return;
-    }
-
-    // Set active monitor
-    setState(() => _activeMonitorId = remoteDeviceId);
-
-    final failure = await ref
-        .read(controlClientProvider.notifier)
-        .connectToMonitor(
-          advertisement: connectTarget,
-          monitor: trustedMonitor,
-          identity: identity.requireValue,
-        );
-
-    if (!mounted) return;
-    if (failure != null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Connect failed: $failure')));
-      setState(() => _activeMonitorId = null);
-    }
-  }
-
-  /// Disconnect from the current monitor.
-  void _handleDisconnect() {
-    // Stop streaming first if active
-    final streamState = ref.read(streamingProvider);
-    if (streamState.status == StreamingStatus.connected ||
-        streamState.status == StreamingStatus.connecting) {
-      ref.read(streamingProvider.notifier).endStream();
-    }
-    _stopPinTimer();
-    _audioPlayback?.stop();
-
-    // Disconnect control connection
-    ref.read(controlClientProvider.notifier).disconnect();
-    setState(() => _activeMonitorId = null);
-  }
-
-  void _handleStop() {
-    ref.read(streamingProvider.notifier).endStream();
-    _stopPinTimer();
-    _audioPlayback?.stop();
-    setState(() => _activeMonitorId = null);
-  }
-
-  Future<void> _showPairSheet(MdnsAdvertisement advertisement) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => ListenerPinPage(advertisement: advertisement),
-    );
-  }
-
-  /// Show the global noise detection settings drawer.
-  void _showNoiseSettingsDrawer(BuildContext context) {
-    showNoiseSettingsDrawer(context);
-  }
-
-  Widget _buildTrustedMonitorsCard(
-    BuildContext context,
-    List<MonitorItemData> monitors,
-    AsyncValue<DeviceIdentity> identity,
-    List<TrustedMonitor> pinned,
-  ) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Trusted monitors',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                identity.maybeWhen(
-                  data: (id) => PinnedBadge(fingerprint: id.certFingerprint),
-                  orElse: () => const PinnedBadge(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Server pinning protects against MITM attacks.',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-            ),
-            const SizedBox(height: 14),
-
-            // Monitor list
-            if (monitors.isEmpty)
-              CcEmptyState(
-                icon: Icons.podcasts_outlined,
-                title: 'No paired monitors',
-                description: 'Scan a QR code or browse the network to pair.',
-              )
-            else
-              ...monitors.map(
-                (m) => TrustedMonitorItem(
-                  data: m,
-                  isActive: _activeMonitorId == m.remoteDeviceId,
-                ),
-              ),
-
-            const SizedBox(height: 8),
-            Text(
-              'Paired: ${pinned.length}',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showDiscoveredMonitorsDrawer(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: 0.5,
-        minChildSize: 0.3,
-        maxChildSize: 0.85,
-        expand: false,
-        builder: (context, scrollController) => Consumer(
-          builder: (context, ref, _) {
-            // Watch providers reactively so drawer updates in real-time
-            final advertisements = ref.watch(discoveredMonitorsProvider);
-            final trustedMonitors = ref.watch(trustedMonitorsProvider);
-            final pinned = trustedMonitors.maybeWhen(
-              data: (list) => list,
-              orElse: () => <TrustedMonitor>[],
+  Future<void> _connect(
+    TrustedMonitor monitor,
+    MdnsAdvertisement? target, {
+    String? mediaType = 'audio',
+  }) async {
+    if (_pendingMonitor != null) return;
+    setState(() => _pendingMonitor = monitor.remoteDeviceId);
+    try {
+      final control = ref.read(controlClientProvider);
+      if (control.remoteDeviceId != monitor.remoteDeviceId ||
+          control.status != ControlClientStatus.connected) {
+        if (target == null) return;
+        final identity = await ref.read(identityProvider.future);
+        if (!mounted) return;
+        final failure = await ref
+            .read(controlClientProvider.notifier)
+            .connectToMonitor(
+              advertisement: target,
+              monitor: monitor,
+              identity: identity,
             );
-            final pinnedIds = pinned.map((m) => m.remoteDeviceId).toSet();
+        if (!mounted || failure != null) return;
+      }
+      final current = ref.read(controlClientProvider);
+      if (mediaType != null &&
+          current.remoteDeviceId == monitor.remoteDeviceId &&
+          current.status == ControlClientStatus.connected) {
+        final streams = ref.read(streamingProvider.notifier);
+        final active = ref.read(streamingProvider);
+        ref.read(autoPlaySessionProvider.notifier).endSession();
+        if (active.status == StreamingStatus.connected &&
+            active.mediaType != mediaType) {
+          await streams.endStream();
+          if (!mounted ||
+              ref.read(controlClientProvider).connectionId !=
+                  current.connectionId) {
+            return;
+          }
+        }
+        await streams.requestStream(mediaType: mediaType);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not connect to ${monitor.monitorName}. $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pendingMonitor = null);
+    }
+  }
 
-            // Filter to only unpaired monitors
-            final monitors = advertisements
-                .where((ad) => !pinnedIds.contains(ad.remoteDeviceId))
-                .map(
-                  (ad) => MonitorItemData(
-                    remoteDeviceId: ad.remoteDeviceId,
-                    name: ad.monitorName,
-                    status: 'Online',
-                    fingerprint: ad.certFingerprint,
-                    trusted: false,
-                    advertisement: ad,
-                    onPair: () => _showPairSheet(ad),
-                  ),
-                )
-                .toList();
+  Future<void> _disconnect() async {
+    await ref.read(streamingProvider.notifier).endStream();
+    if (!mounted) return;
+    await ref.read(controlClientProvider.notifier).disconnectAndClearSession();
+  }
 
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Discovered monitors',
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w800),
+  Future<void> _switchCamera(String sessionId) async {
+    setState(() => _switchingCamera = true);
+    final switched = await ref.read(streamingProvider.notifier).switchCamera();
+    if (!mounted) return;
+    setState(() => _switchingCamera = false);
+    if (!switched && ref.read(streamingProvider).sessionId == sessionId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not switch cameras. Try again.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final nearby = ref.watch(discoveredMonitorsProvider);
+    final control = ref.watch(controlClientProvider);
+    final stream = ref.watch(streamingProvider);
+    ref.listen(streamingProvider, (_, next) {
+      if (next.status == StreamingStatus.connected) {
+        _pinTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+          ref.read(streamingProvider.notifier).pinStream();
+        });
+      } else if (next.status != StreamingStatus.connecting) {
+        _stopPlayback();
+      }
+    });
+
+    return ref
+        .watch(trustedMonitorsProvider)
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => TextButton(
+            onPressed: () => ref.invalidate(trustedMonitorsProvider),
+            child: const Text('Could not load monitors. Try again'),
+          ),
+          data: (monitors) {
+            final pairedIds = monitors.map((m) => m.remoteDeviceId).toSet();
+            final available = nearby.where(
+              (ad) => !pairedIds.contains(ad.remoteDeviceId),
+            );
+            final showPairing = monitors.isEmpty || _addingMonitor;
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final monitor in monitors)
+                      _monitorCard(monitor, nearby, control, stream),
+                    if (monitors.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () =>
+                            setState(() => _addingMonitor = !_addingMonitor),
+                        icon: Icon(_addingMonitor ? Icons.close : Icons.add),
+                        label: Text(
+                          _addingMonitor ? 'Close pairing' : 'Add monitor',
+                        ),
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CcBadge(
-                            label: '${monitors.length} found',
-                            color: AppColors.primary,
-                            size: CcBadgeSize.small,
+                    if (showPairing) ...[
+                      Text(
+                        'Pair a monitor',
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Open Monitor on the device in the room and connect both devices to the same Wi-Fi.',
+                      ),
+                      const SizedBox(height: 16),
+                      if (available.isEmpty)
+                        const ListTile(
+                          leading: Icon(Icons.wifi_find),
+                          title: Text('Looking for nearby monitors…'),
+                        ),
+                      for (final ad in available)
+                        Card(
+                          child: ListTile(
+                            title: Text(ad.monitorName),
+                            trailing: TextButton(
+                              onPressed: ad.ip == null
+                                  ? null
+                                  : () async {
+                                      final paired =
+                                          await showModalBottomSheet<bool>(
+                                            context: context,
+                                            showDragHandle: true,
+                                            isScrollControlled: true,
+                                            builder: (_) =>
+                                                SingleChildScrollView(
+                                                  child: ListenerPinPage(
+                                                    advertisement: ad,
+                                                  ),
+                                                ),
+                                          );
+                                      if (mounted && paired == true) {
+                                        setState(() => _addingMonitor = false);
+                                      }
+                                    },
+                              child: const Text('Pair'),
+                            ),
                           ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            onPressed: () {
-                              ref.invalidate(mdnsBrowseProvider);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Refreshing mDNS discovery...'),
-                                  duration: Duration(seconds: 1),
+                        ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.qr_code),
+                        label: Text(
+                          defaultTargetPlatform == TargetPlatform.linux
+                              ? 'Paste pairing details'
+                              : 'Scan QR code',
+                        ),
+                        onPressed: () async {
+                          final result = await Navigator.of(context)
+                              .push<MonitorQrPayload>(
+                                MaterialPageRoute(
+                                  builder: (_) => const ListenerScanQrPage(),
                                 ),
                               );
-                            },
-                            icon: const Icon(Icons.refresh, size: 20),
-                            tooltip: 'Refresh',
-                            style: IconButton.styleFrom(
-                              padding: const EdgeInsets.all(8),
-                              minimumSize: const Size(32, 32),
-                            ),
-                          ),
-                        ],
+                          if (mounted && result != null) {
+                            setState(() => _addingMonitor = false);
+                          }
+                        },
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Monitors found on your network that are not yet paired.',
-                    style: Theme.of(
-                      context,
-                    ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: monitors.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.wifi_find,
-                                  size: 48,
-                                  color: AppColors.muted.withValues(alpha: 0.5),
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  'No monitors found',
-                                  style: Theme.of(context).textTheme.titleSmall
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.muted,
-                                      ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Make sure monitors are running on your network',
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(color: AppColors.muted),
-                                ),
-                              ],
-                            ),
-                          )
-                        : ListView.builder(
-                            controller: scrollController,
-                            itemCount: monitors.length,
-                            itemBuilder: (context, index) =>
-                                DiscoveredMonitorItem(data: monitors[index]),
-                          ),
-                  ),
-                  const SizedBox(height: 16),
-                ],
+                  ],
+                ),
               ),
             );
           },
-        ),
-      ),
-    );
+        );
   }
 
-  Widget _buildDiscoveryCard(
-    BuildContext context,
-    List<MonitorItemData> discoveredMonitors,
+  Widget _monitorCard(
+    TrustedMonitor monitor,
+    List<MdnsAdvertisement> nearby,
+    ControlClientState control,
+    StreamingState stream,
   ) {
+    final id = monitor.remoteDeviceId;
+    final target = _targetFor(monitor, nearby);
+    final selected = control.remoteDeviceId == id;
+    final connected =
+        selected && control.status == ControlClientStatus.connected;
+    final playing = connected && stream.status == StreamingStatus.connected;
+    final starting = connected && stream.status == StreamingStatus.connecting;
+    final video = stream.mediaType != 'audio';
+    final active = playing || starting;
+    final connecting =
+        _pendingMonitor == id ||
+        (selected && control.status == ControlClientStatus.connecting);
+    final busy =
+        _pendingMonitor != null ||
+        control.status == ControlClientStatus.connecting;
+    final otherStream =
+        !selected &&
+        (stream.status == StreamingStatus.connected ||
+            stream.status == StreamingStatus.connecting);
+    final status = switch ((control.status, stream.status)) {
+      _ when playing => video ? 'Watching live' : 'Listening live',
+      _ when starting => video ? 'Starting video…' : 'Starting audio…',
+      _ when connecting => 'Connecting…',
+      (ControlClientStatus.error, _) when selected =>
+        'Connection lost. Check the monitor and Wi-Fi.',
+      (_, StreamingStatus.error || StreamingStatus.disconnected)
+          when connected =>
+        video
+            ? (stream.error ?? 'Video interrupted. Tap Watch video to retry.')
+            : 'Audio interrupted. Tap Listen to retry.',
+      _ when connected => 'Connected',
+      _ when nearby.any((ad) => ad.remoteDeviceId == id) => 'Available',
+      _ => 'Offline',
+    };
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Discovery & pairing',
-              style: Theme.of(
-                context,
-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Scan a QR for instant trust or browse mDNS and pair with a 6-digit PIN.',
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
-            ),
-            const SizedBox(height: 14),
             Row(
               children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () async {
-                      final scaffoldMessenger = ScaffoldMessenger.of(context);
-                      final result = await Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const ListenerScanQrPage(),
-                        ),
-                      );
-                      if (!mounted) return;
-                      if (result is MonitorQrPayload) {
-                        scaffoldMessenger.showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Pinned ${result.monitorName} (${shortFingerprint(result.certFingerprint)})',
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.qr_code_2),
-                    label: const Text('Scan QR code'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _showDiscoveredMonitorsDrawer(context),
-                    icon: const Icon(Icons.wifi_find),
-                    label: Text(
-                      discoveredMonitors.isEmpty
-                          ? 'Browse network'
-                          : 'Browse network (${discoveredMonitors.length})',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            const Row(
-              children: [
-                Icon(Icons.lock, size: 16, color: AppColors.primary),
-                SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Untrusted clients may only send pairing messages.',
-                    style: TextStyle(color: AppColors.muted, fontSize: 12),
+                    monitor.monitorName,
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
+                PopupMenuButton<String>(
+                  tooltip: 'Monitor options',
+                  enabled: !busy,
+                  onSelected: (action) {
+                    switch (action) {
+                      case 'settings':
+                        showMonitorSettingsSheet(
+                          context,
+                          remoteDeviceId: id,
+                          monitorName: monitor.monitorName,
+                        );
+                      case 'connect':
+                        _connect(monitor, target, mediaType: null);
+                      case 'disconnect':
+                        _disconnect();
+                      case 'forget':
+                        _forgetMonitor(monitor, advertisement: target);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (connected)
+                      const PopupMenuItem(
+                        value: 'disconnect',
+                        child: Text('Disconnect'),
+                      )
+                    else if (target != null && !otherStream)
+                      const PopupMenuItem(
+                        value: 'connect',
+                        child: Text('Connect for alerts'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'settings',
+                      child: Text('Alert settings'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'forget',
+                      child: Text('Forget monitor'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            Semantics(liveRegion: true, child: Text(status)),
+            if (active &&
+                video &&
+                stream.remoteStream != null &&
+                stream.remoteStream!.getVideoTracks().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              LiveVideo(
+                key: ValueKey((stream.sessionId, stream.remoteStream!.id)),
+                stream: stream.remoteStream!,
+              ),
+              if (stream.otherStream != null)
+                LiveVideo(
+                  key: ValueKey((stream.sessionId, stream.otherStream!.id)),
+                  stream: stream.otherStream!,
+                ),
+            ],
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (active)
+                  FilledButton.icon(
+                    onPressed: () =>
+                        ref.read(streamingProvider.notifier).endStream(),
+                    icon: const Icon(Icons.stop),
+                    label: Text(video ? 'Stop video' : 'Stop listening'),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed:
+                        busy || otherStream || (!connected && target == null)
+                        ? null
+                        : () => _connect(monitor, target),
+                    icon: const Icon(Icons.volume_up_outlined),
+                    label: const Text('Listen'),
+                  ),
+                if (!active || !video)
+                  OutlinedButton.icon(
+                    onPressed:
+                        starting ||
+                            busy ||
+                            otherStream ||
+                            (!connected && target == null)
+                        ? null
+                        : () => _connect(
+                            monitor,
+                            target,
+                            mediaType: 'audio_video',
+                          ),
+                    icon: const Icon(Icons.videocam_outlined),
+                    label: const Text('Watch video'),
+                  ),
+                if (playing &&
+                    stream.mediaType == 'audio_video' &&
+                    stream.canWatchBoth)
+                  OutlinedButton(
+                    onPressed: () => _connect(
+                      monitor,
+                      target,
+                      mediaType: 'audio_dual_video',
+                    ),
+                    child: const Text('Both cameras'),
+                  ),
+                if (playing &&
+                    video &&
+                    stream.canSwitchCamera &&
+                    stream.sessionId != null)
+                  OutlinedButton.icon(
+                    onPressed: _switchingCamera
+                        ? null
+                        : () => _switchCamera(stream.sessionId!),
+                    icon: const Icon(Icons.cameraswitch_outlined),
+                    label: const Text('Switch camera'),
+                  ),
               ],
             ),
           ],

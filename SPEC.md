@@ -629,7 +629,9 @@ Example encoded message:
 
 **Stream control:**
 - `START_STREAM_REQUEST`: `{type, sessionId, mediaType}`
-- `START_STREAM_RESPONSE`: `{type, sessionId, accepted, reason?}`
+- `START_STREAM_RESPONSE`: `{type, sessionId, accepted, reason?, canSwitchCamera?, canWatchBoth?}`. Omitted capabilities default to false. A viewer may request mediaType `audio_dual_video` when canWatchBoth is true. The monitor sends two video streams and a single audio feed.
+- `SWITCH_CAMERA`: `{type, sessionId, requestId}`. The authenticated viewer may switch cameras on its own active video session.
+- `CAMERA_SWITCHED`: `{type, sessionId, requestId, success}`. The monitor reports the outcome on the requesting connection.
 - `END_STREAM`: `{type, sessionId}`
 - `PIN_STREAM`: `{type, sessionId}`
 

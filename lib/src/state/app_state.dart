@@ -1291,13 +1291,6 @@ final trustedListenersProvider =
       TrustedListenersController.new,
     );
 
-class _SeenAdvertisement {
-  _SeenAdvertisement({required this.advertisement, required this.seenAt});
-
-  final MdnsAdvertisement advertisement;
-  final DateTime seenAt;
-}
-
 final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
   ref,
 ) {
@@ -1307,22 +1300,15 @@ final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
     '[mdns_provider] mdnsBrowseProvider got MdnsService: ${mdns.runtimeType}',
   );
   final controller = StreamController<List<MdnsAdvertisement>>();
-  final seen = <String, _SeenAdvertisement>{};
-  const ttl = Duration(seconds: 45);
+  final seen = <String, MdnsAdvertisement>{};
+  final expiry = <String, Timer>{};
 
   void emit() {
-    controller.add(seen.values.map((e) => e.advertisement).toList());
-  }
-
-  void upsert(MdnsAdvertisement ad) {
-    seen[ad.remoteDeviceId] = _SeenAdvertisement(
-      advertisement: ad,
-      seenAt: DateTime.now(),
-    );
-    emit();
+    controller.add(seen.values.toList());
   }
 
   void remove(String remoteDeviceId) {
+    expiry.remove(remoteDeviceId)?.cancel();
     if (seen.remove(remoteDeviceId) != null) {
       emit();
     }
@@ -1345,7 +1331,14 @@ final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
               .updateLastKnownIp(event.advertisement),
         );
       }
-      upsert(event.advertisement);
+      final id = event.advertisement.remoteDeviceId;
+      seen[id] = event.advertisement;
+      // Desktop polls periodically. Android NSD reports found/lost transitions.
+      if (mdns is DesktopMdnsService) {
+        expiry.remove(id)?.cancel();
+        expiry[id] = Timer(const Duration(seconds: 45), () => remove(id));
+      }
+      emit();
       debugPrint(
         '[mdns_provider] Upserted ${event.advertisement.remoteDeviceId}, seenCount=${seen.length}',
       );
@@ -1360,24 +1353,13 @@ final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
     }
   }, onError: controller.addError);
 
-  final ticker = Timer.periodic(const Duration(seconds: 5), (_) {
-    final now = DateTime.now();
-    final staleKeys = seen.entries
-        .where((entry) => now.difference(entry.value.seenAt) > ttl)
-        .map((entry) => entry.key)
-        .toList();
-    if (staleKeys.isEmpty) return;
-    for (final key in staleKeys) {
-      seen.remove(key);
-    }
-    emit();
-  });
-
   // Emit initial empty state so listeners render quickly.
   emit();
 
   ref.onDispose(() {
-    ticker.cancel();
+    for (final timer in expiry.values) {
+      timer.cancel();
+    }
     subscription.cancel();
     controller.close();
   });

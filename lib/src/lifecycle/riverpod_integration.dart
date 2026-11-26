@@ -55,19 +55,3 @@ final serviceCoordinatorProvider = Provider<ServiceCoordinator>((ref) {
 
   return coordinator;
 });
-
-/// Whether services have been registered with the coordinator.
-bool _servicesRegistered = false;
-
-/// Ensures services are registered with the coordinator.
-/// This is called from serviceLifecycleProvider on first access.
-void ensureServicesRegistered(
-  ServiceCoordinator coordinator,
-  Ref ref,
-  void Function(ServiceCoordinator, Ref) registrationFn,
-) {
-  if (!_servicesRegistered) {
-    registrationFn(coordinator, ref);
-    _servicesRegistered = true;
-  }
-}

@@ -84,6 +84,7 @@
             pkgs.alsa-lib
             pkgs.pulseaudio
             pkgs.libGL
+            pkgs.mesa
             pkgs.libdrm
             pkgs.libgbm
           ]
@@ -208,6 +209,10 @@ EOF
               echo "Android development: Full Android SDK available"
             ''}
           '';
+        } // pkgs.lib.optionalAttrs isLinux {
+          # The pinned Flutter runner needs a Mesa driver built for this glibc.
+          __EGL_VENDOR_LIBRARY_DIRS = "${pkgs.mesa}/share/glvnd/egl_vendor.d:/run/opengl-driver/share/glvnd/egl_vendor.d";
+          LIBGL_DRIVERS_PATH = "${pkgs.mesa}/lib/dri:/run/opengl-driver/lib/dri";
         } // pkgs.lib.optionalAttrs isDarwin {
           # Override problematic Nix environment variables for iOS development
           DEVELOPER_DIR = "/Applications/Xcode.app/Contents/Developer";

@@ -655,9 +655,9 @@ class AndroidAudioCaptureService extends AudioCaptureService {
     final hasPermission = await _method.invokeMethod<bool>('hasPermission');
     if (hasPermission != true) {
       developer.log('Requesting audio permission', name: 'audio_capture');
-      await _method.invokeMethod<bool>('requestPermission');
-      // Wait a moment for permission dialog
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (await _method.invokeMethod<bool>('requestPermission') != true) {
+        throw StateError('Microphone permission is required to monitor this room.');
+      }
     }
 
     // Start listening to the event channel

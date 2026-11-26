@@ -2,6 +2,15 @@
 
 Local-only baby monitor using mTLS HTTP+WebSocket control channels and WebRTC for media. Supports Android and Linux with audio capture, sound detection, and push notifications. See `SPEC.md` for the full product and protocol specification.
 
+## Listen on the same Wi-Fi
+
+1. Open CribCall on the device in the room. Select **Monitor**, enable monitoring, and allow microphone access.
+2. Open **Viewer** on the other device. Tap **Pair** beside the room device, compare the six digits on both screens, and confirm on both devices.
+3. Tap **Listen** to hear the room, or **Watch video** to see and hear it. For the first video call, open CribCall on the room phone and allow camera access when Android asks. Point its rear camera toward the room.
+4. While watching, tap **Switch camera** to change the room camera if the monitor has another one. On supported Android monitors, tap **Both cameras** for simultaneous front and rear views with one audio feed. **Stop listening** or **Stop video** ends the stream and keeps the devices paired.
+
+Either role can run on Android or Linux desktop. Pairing is remembered for the next session. Android viewers can also scan the code under **Show pairing QR**. Linux viewers can paste the details copied from the same screen.
+
 ## Features
 
 ### Current Implementation
@@ -13,13 +22,12 @@ Local-only baby monitor using mTLS HTTP+WebSocket control channels and WebRTC fo
 - **mDNS discovery**: Automatic monitor discovery on local network
 - **Audio capture**: Platform-specific implementations (Android AudioRecord, Linux PipeWire/PulseAudio)
 - **WebRTC signaling**: Offer/answer/ICE exchange over control channel
+- **Live video**: One-tap camera viewing and switching, with a 640 × 480 capture target at 15 frames per second and WebRTC congestion control.
 - **Push notifications**: Firebase Cloud Messaging for offline noise alerts
 - **Background operation**: Android foreground services for continuous monitoring
 - **Per-listener settings**: Individual noise thresholds and cooldowns per subscription
 
 ### Planned
-- Full WebRTC audio streaming
-- Video support
 - iOS platform
 
 ## Getting Started
@@ -52,8 +60,8 @@ flutter run -d linux  # Run on Linux desktop
 flutter run -d android  # Run on connected Android device
 ```
 
-### Firebase Setup
-Copy and configure your Firebase project:
+### Optional Firebase push notifications
+Local pairing and listening work without Firebase. To enable push notifications, configure your Firebase project:
 ```bash
 cp android/app/google-services.json.example android/app/google-services.json
 # Edit with your Firebase project credentials

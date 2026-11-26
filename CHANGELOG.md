@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+ - View the front and rear cameras simultaneously on compatible Android monitors.
+ - Add live camera viewing and switching on Android and Linux. Limit video bandwidth and queued Android audio for slower Wi-Fi. Keep Android monitors discoverable until they leave the network.
+ - Simplify the Android and Linux viewer. Pair nearby monitors, start or stop listening in one tap, and use local audio without Firebase configuration.
  - Task: firebase-secret-cleanup — Removed the tracked Android `google-services.json`, added an ignore and example template, and require developers to supply local Firebase config to keep keys out of git.
  - Task: firebase-api-key-rotation-script — Added a script to clone/rotate GCP API keys with copied restrictions, handles async key creation to capture key strings, and guides keeping outputs local.
  - Task: android-fgs-mic-fallback — Guarded microphone foreground-service start on Android 15/SDK 36 with a dataSync fallback so monitoring doesn’t crash when MIC FGS permissions are denied at runtime.

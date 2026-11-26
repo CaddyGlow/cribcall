@@ -504,6 +504,8 @@ class ControlServerController extends Notifier<ControlServerState> {
       // WebRTC signaling messages
       case StartStreamRequestMessage(:final sessionId, :final mediaType):
         _handleStreamRequest(connectionId, sessionId, mediaType);
+      case SwitchCameraMessage():
+        ref.read(monitorStreamingProvider.notifier).switchCamera(connectionId, message);
 
       case WebRtcAnswerMessage(:final sessionId, :final sdp):
         _handleWebRtcAnswer(sessionId, sdp);
@@ -1178,6 +1180,8 @@ class ControlServerController extends Notifier<ControlServerState> {
       // WebRTC signaling messages
       case StartStreamRequestMessage(:final sessionId, :final mediaType):
         _handleStreamRequest(connection.connectionId, sessionId, mediaType);
+      case SwitchCameraMessage():
+        ref.read(monitorStreamingProvider.notifier).switchCamera(connection.connectionId, message);
 
       case WebRtcAnswerMessage(:final sessionId, :final sdp):
         _handleWebRtcAnswer(sessionId, sdp);
@@ -1921,7 +1925,13 @@ class ControlServerController extends Notifier<ControlServerState> {
     _log('Webhook results: success=$successCount failure=$failureCount');
   }
 
-  Future<void> stop() => _shutdown();
+  Future<void> stop() async {
+    final streams = ref.read(monitorStreamingProvider.notifier);
+    for (final id in {..._nativeConnections.keys, ..._connections.keys}) {
+      await streams.endSessionsForConnection(id);
+    }
+    await _shutdown();
+  }
 
   Future<void> _shutdown() async {
     _log('Stopping control server');

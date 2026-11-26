@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:developer' as developer;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -67,7 +66,12 @@ class WebRtcSession {
       'sdpSemantics': 'unified-plan',
     };
 
-    _peerConnection = await createPeerConnection(configuration);
+    final peer = await createPeerConnection(configuration);
+    if (_disposed) {
+      await peer.close();
+      return;
+    }
+    _peerConnection = peer;
 
     _peerConnection!.onIceCandidate = (candidate) {
       if (_disposed || candidate.candidate == null) return;
@@ -84,11 +88,13 @@ class WebRtcSession {
     };
 
     _peerConnection!.onConnectionState = (state) {
+      if (_disposed) return;
       _log('Connection state: $state');
       onConnectionState?.call(state);
     };
 
     _peerConnection!.onTrack = (event) {
+      if (_disposed) return;
       _log('Track received: ${event.track.kind}');
       if (event.streams.isNotEmpty) {
         _remoteStream = event.streams.first;
@@ -97,6 +103,7 @@ class WebRtcSession {
     };
 
     _peerConnection!.onAddStream = (stream) {
+      if (_disposed) return;
       _log('Stream added');
       _remoteStream = stream;
       onRemoteStream(stream);

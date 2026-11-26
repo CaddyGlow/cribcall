@@ -67,6 +67,7 @@ class MainActivity : FlutterActivity() {
     // -----------------------------------------------------------------------------
     // Permission codes
     // -----------------------------------------------------------------------------
+    private var pendingAudioPermission: MethodChannel.Result? = null
     private val RECORD_AUDIO_PERMISSION_CODE = 1001
     private val POST_NOTIFICATIONS_PERMISSION_CODE = 1002
 
@@ -197,6 +198,20 @@ class MainActivity : FlutterActivity() {
     private fun setupDeviceInfoChannel(messenger: io.flutter.plugin.common.BinaryMessenger) {
         MethodChannel(messenger, deviceInfoChannel).setMethodCallHandler { call, result ->
             when (call.method) {
+                "concurrentCameraPair" -> {
+                    val cameras = getSystemService(android.hardware.camera2.CameraManager::class.java)
+                    val pair = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        cameras.concurrentCameraIds.firstNotNullOfOrNull { ids ->
+                            val facing = ids.associateBy { id ->
+                                cameras.getCameraCharacteristics(id)[android.hardware.camera2.CameraCharacteristics.LENS_FACING]
+                            }
+                            val rear = facing[android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK]
+                            val front = facing[android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT]
+                            if (rear != null && front != null) listOf(rear, front) else null
+                        }
+                    } else null
+                    result.success(pair)
+                }
                 "getDeviceName" -> result.success(resolveDeviceName())
                 else -> result.notImplemented()
             }
@@ -215,9 +230,11 @@ class MainActivity : FlutterActivity() {
                 "requestPermission" -> {
                     if (checkAudioPermission()) {
                         result.success(true)
+                    } else if (pendingAudioPermission != null) {
+                        result.error("permission_pending", "Microphone permission is already requested", null)
                     } else {
+                        pendingAudioPermission = result
                         requestAudioPermission()
-                        result.success(false)
                     }
                 }
                 "isRunning" -> result.success(audioCaptureService?.isCapturing() == true)
@@ -607,7 +624,6 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun stopMdns() {
-        mdnsDiscoveryManager?.stopDiscovery()
         pendingMdnsParams = null
         pendingAdvertiseStart = false
         val intent = Intent(this, AudioCaptureService::class.java).apply {
@@ -680,6 +696,14 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RECORD_AUDIO_PERMISSION_CODE) {
+            pendingAudioPermission?.success(checkAudioPermission())
+            pendingAudioPermission = null
+        }
+    }
+
     private fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(
@@ -701,6 +725,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        monitorService?.refreshCameraPermission()
         if (pendingAdvertiseStart) {
             pendingAdvertiseStart = false
             // Let Flutter handle restart based on monitoring state

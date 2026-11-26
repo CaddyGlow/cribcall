@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'features/listener/noise_event_handler.dart';
+import 'fcm/fcm_service.dart';
 import 'lifecycle/service_registration.dart';
 import 'notifications/notification_action_handler.dart';
 import 'routing/app_router.dart';
@@ -22,6 +25,11 @@ class _CribCallAppState extends ConsumerState<CribCallApp> {
   void initState() {
     super.initState();
     _router = ref.read(routerProvider);
+    if (Platform.isAndroid || Platform.isIOS) {
+      FcmService.instance.initialize().catchError((Object error) {
+        debugPrint('Push notifications unavailable: $error');
+      });
+    }
 
     // Initialize notification action handler after first frame
     WidgetsBinding.instance.addPostFrameCallback((_) {

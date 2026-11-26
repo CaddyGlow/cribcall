@@ -168,6 +168,37 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a native monitor stays visible until discovery reports it lost',
+    (tester) async {
+      final events = StreamController<MdnsEvent>.broadcast(sync: true);
+      final container = ProviderContainer(
+        overrides: [
+          mdnsServiceProvider.overrideWithValue(_FakeMdnsService(events.stream)),
+        ],
+      );
+      container.listen(mdnsBrowseProvider, (_, _) {});
+      const ad = MdnsAdvertisement(
+        remoteDeviceId: 'room',
+        monitorName: 'Room',
+        certFingerprint: 'fp',
+        controlPort: 48080,
+        pairingPort: 48081,
+        version: 1,
+      );
+      events.add(const MdnsEvent.online(ad));
+      await tester.pump();
+      await tester.pump(const Duration(minutes: 2));
+      expect(container.read(mdnsBrowseProvider).requireValue, [ad]);
+      events.add(const MdnsEvent.offline(ad));
+      await tester.pump();
+      expect(container.read(mdnsBrowseProvider).requireValue, isEmpty);
+      unawaited(events.close());
+      container.dispose();
+      await tester.pump();
+    },
+  );
+
   // Note: The pairing session tests require integration testing with
   // both PairingServer and PairingClient running together since the
   // numeric comparison protocol derives shared secrets via P-256 ECDH.

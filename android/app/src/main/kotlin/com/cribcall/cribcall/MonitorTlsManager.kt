@@ -20,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
-import javax.net.ssl.SSLServerSocketFactory
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
@@ -44,9 +43,11 @@ class MonitorTlsManager(
     // Trust store (fingerprint -> cert)
     private val trustedCerts = ConcurrentHashMap<String, X509Certificate>()
 
-    // SSL context - rebuilt when trust store changes
+    // Listening sockets retain their original SSLContext. Delegate handshake
+    // validation to the current trust store even after a new viewer pairs.
     @Volatile
-    private var sslContext: SSLContext
+    private lateinit var peerTrust: X509TrustManager
+    private val sslContext: SSLContext
 
     init {
         // Register BouncyCastle provider if not already
@@ -79,6 +80,7 @@ class MonitorTlsManager(
         }
 
         // Build initial SSL context
+        peerTrust = buildPeerTrust()
         sslContext = buildSslContext()
         Log.i(logTag, "SSL context initialized, trustedPeers=${trustedCerts.size}")
     }
@@ -146,20 +148,22 @@ class MonitorTlsManager(
     /**
      * Add a trusted certificate dynamically.
      */
+    @Synchronized
     fun addTrustedCert(certDer: ByteArray) {
         val cert = parseCertificate(certDer)
         val fp = fingerprintHex(certDer)
         trustedCerts[fp] = cert
-        rebuildSslContext()
+        peerTrust = buildPeerTrust()
         Log.i(logTag, "Added trusted cert: ${fp.take(12)}, total=${trustedCerts.size}")
     }
 
     /**
      * Remove a trusted certificate by fingerprint.
      */
+    @Synchronized
     fun removeTrustedCert(fingerprint: String) {
         if (trustedCerts.remove(fingerprint) != null) {
-            rebuildSslContext()
+            peerTrust = buildPeerTrust()
             Log.i(logTag, "Removed trusted cert: ${fingerprint.take(12)}, total=${trustedCerts.size}")
         }
     }
@@ -173,9 +177,18 @@ class MonitorTlsManager(
     // SSL Context Building
     // -------------------------------------------------------------------------
 
-    private fun rebuildSslContext() {
-        sslContext = buildSslContext()
-        Log.i(logTag, "SSL context rebuilt with ${trustedCerts.size} trusted certs")
+    private fun buildPeerTrust(): X509TrustManager {
+        // Trust store with all trusted peer certs
+        val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            trustedCerts.forEach { (fp, cert) ->
+                setCertificateEntry("peer-$fp", cert)
+            }
+        }
+
+        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        factory.init(trustStore)
+        return factory.trustManagers.filterIsInstance<X509TrustManager>().single()
     }
 
     private fun buildSslContext(): SSLContext {
@@ -185,25 +198,23 @@ class MonitorTlsManager(
             setKeyEntry("server", privateKey, charArrayOf(), arrayOf(serverCert))
         }
 
-        // Trust store with all trusted peer certs
-        val trustStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            trustedCerts.forEach { (fp, cert) ->
-                setCertificateEntry("peer-${fp.take(12)}", cert)
-            }
-        }
-
         // Key manager (server identity)
         val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(keyStore, charArrayOf())
 
-        // Trust manager (peer validation)
-        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-        tmf.init(trustStore)
+        val currentTrust = object : X509TrustManager {
+            override fun getAcceptedIssuers() = peerTrust.acceptedIssuers
+
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+                peerTrust.checkClientTrusted(chain, authType)
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) =
+                peerTrust.checkServerTrusted(chain, authType)
+        }
 
         // Build SSL context
         val ctx = SSLContext.getInstance("TLS")
-        ctx.init(kmf.keyManagers, tmf.trustManagers, null)
+        ctx.init(kmf.keyManagers, arrayOf<TrustManager>(currentTrust), null)
         return ctx
     }
 

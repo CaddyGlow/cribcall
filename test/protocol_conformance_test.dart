@@ -11,7 +11,6 @@ import 'dart:io';
 
 import 'package:cribcall/src/control/control_server.dart';
 import 'package:cribcall/src/domain/models.dart';
-import 'package:cribcall/src/identity/device_identity.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yaml/yaml.dart';
 
@@ -520,7 +519,9 @@ void main() {
           bindAddress: '127.0.0.1',
           onNoiseSubscribe: ({
             required fingerprint,
-            required fcmToken,
+            fcmToken,
+            notificationType,
+            webhookUrl,
             required platform,
             required leaseSeconds,
             required remoteAddress,

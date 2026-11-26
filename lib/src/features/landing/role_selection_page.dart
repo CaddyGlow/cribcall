@@ -8,7 +8,6 @@ import '../../identity/device_identity.dart';
 import '../../routing/app_router.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
-import '../../util/format_utils.dart';
 import '../listener/listener_dashboard.dart';
 import '../monitor/monitor_dashboard.dart';
 import '../shared/widgets/cc_info_box.dart';
@@ -51,7 +50,6 @@ class RoleSelectionPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final identityAsync = ref.watch(identityProvider);
     final currentRole =
         selectedIndex == 0 ? DeviceRole.monitor : DeviceRole.listener;
 
@@ -59,45 +57,26 @@ class RoleSelectionPage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('CribCall'),
         actions: [
-          // Device fingerprint chip
-          identityAsync.when(
-            data: (identity) =>
-                _FingerprintChip(fingerprint: identity.certFingerprint),
-            loading: () => const Padding(
-              padding: EdgeInsets.only(right: 8),
-              child: Chip(label: Text('...')),
-            ),
-            error: (_, __) => const SizedBox.shrink(),
-          ),
           // Settings button
           IconButton(
             icon: const Icon(Icons.settings),
             tooltip: 'Settings',
-            onPressed: () => _showSettingsSheet(context, ref, currentRole),
+            onPressed: () => _showSettingsSheet(context, currentRole),
           ),
           const SizedBox(width: 4),
         ],
       ),
-      body: IndexedStack(
-        index: selectedIndex,
-        children: [
-          SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            child: MonitorDashboard(
-              showPairingDrawer: showPairingDrawer,
-              onPairingDrawerShown: () {
-                // Navigate back to /monitor to clear the pairing flag
-                if (context.mounted) {
-                  context.go(AppRoutes.monitor);
-                }
-              },
-            ),
-          ),
-          const SingleChildScrollView(
-            padding: EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            child: ListenerDashboard(),
-          ),
-        ],
+      body: SingleChildScrollView(
+        key: ValueKey(currentRole),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        child: currentRole == DeviceRole.listener
+            ? const ListenerDashboard()
+            : MonitorDashboard(
+                showPairingDrawer: showPairingDrawer,
+                onPairingDrawerShown: () {
+                  if (context.mounted) context.go(AppRoutes.monitor);
+                },
+              ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: selectedIndex,
@@ -111,37 +90,9 @@ class RoleSelectionPage extends ConsumerWidget {
           NavigationDestination(
             icon: Icon(Icons.hearing_outlined),
             selectedIcon: Icon(Icons.hearing),
-            label: 'Listener',
+            label: 'Viewer',
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// Fingerprint chip that shows short fingerprint and copies full on tap.
-class _FingerprintChip extends StatelessWidget {
-  const _FingerprintChip({required this.fingerprint});
-
-  final String fingerprint;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 4),
-      child: ActionChip(
-        avatar: const Icon(Icons.fingerprint, size: 18),
-        label: Text(shortFingerprint(fingerprint)),
-        tooltip: 'Tap to copy fingerprint',
-        onPressed: () {
-          Clipboard.setData(ClipboardData(text: fingerprint));
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Fingerprint copied to clipboard'),
-              duration: Duration(seconds: 2),
-            ),
-          );
-        },
       ),
     );
   }
@@ -150,7 +101,6 @@ class _FingerprintChip extends StatelessWidget {
 /// Shows the settings bottom sheet.
 void _showSettingsSheet(
   BuildContext context,
-  WidgetRef ref,
   DeviceRole selectedRole,
 ) {
   showModalBottomSheet(
@@ -177,6 +127,9 @@ class _SettingsSheet extends ConsumerWidget {
       maxChildSize: 0.9,
       expand: false,
       builder: (context, scrollController) {
+        if (selectedRole == DeviceRole.listener) {
+          return _ListenerSettingsTab(scrollController: scrollController);
+        }
         return DefaultTabController(
           length: 3,
           initialIndex: selectedRole == DeviceRole.listener ? 1 : 0,
@@ -434,6 +387,12 @@ class _ListenerSettingsTab extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 12),
+          if (settings.defaultAction == ListenerDefaultAction.autoOpenStream)
+            SwitchListTile(
+              title: const Text('Pause automatic listening'),
+              value: ref.watch(autoOpenPausedProvider),
+              onChanged: ref.read(autoOpenPausedProvider.notifier).setPaused,
+            ),
           CcSettingsTile(
             icon: Icons.volume_up,
             title: 'Playback volume',

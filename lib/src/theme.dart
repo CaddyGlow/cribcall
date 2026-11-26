@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 class AppColors {
   static const Color primary = Color(0xFF3B82F6);
@@ -23,7 +22,7 @@ ThemeData buildTheme() {
     useMaterial3: true,
     colorScheme: colorScheme,
     scaffoldBackgroundColor: AppColors.background,
-    textTheme: GoogleFonts.manropeTextTheme().apply(
+    textTheme: ThemeData.light(useMaterial3: true).textTheme.apply(
       bodyColor: AppColors.textPrimary,
       displayColor: AppColors.textPrimary,
     ),

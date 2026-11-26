@@ -151,6 +151,7 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
       appSession: appSession,
     );
 
+    if (!mounted) return;
     if (readyValues == null) {
       if (_isAndroid) {
         _log('_refreshAdvertisement: waiting for identity/appSession, will retry');
@@ -191,6 +192,10 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
     try {
       _log('_refreshAdvertisement: calling startAdvertise...');
       await _mdnsService.startAdvertise(nextAd);
+      if (!mounted) {
+        await _mdnsService.stop();
+        return;
+      }
       _currentAdvertisement = nextAd;
       _advertising = true;
       _log('_refreshAdvertisement: SUCCESS, now advertising');
@@ -241,6 +246,7 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
       return null;
     }
 
+    if (!mounted) return null;
     final refreshedIdentity = ref.read(identityProvider);
     final refreshedAppSession = ref.read(appSessionProvider);
     if (refreshedIdentity.hasValue && refreshedAppSession.hasValue) {
@@ -649,19 +655,10 @@ class _PairingIdentityCard extends ConsumerWidget {
                     ips: ips,
                     pairingToken: pairingToken,
                   );
-                  final payloadJson = serviceBuilder
-                      .buildQrPayload(
-                        identity: identity.requireValue,
-                        monitorName: deviceName,
-                        ips: ips,
-                        pairingToken: pairingToken,
-                      )
-                      .toJson();
                   if (!context.mounted) return;
                   showPairingQrSheet(
                     context,
                     payload: payload,
-                    payloadJson: payloadJson,
                   );
                 },
                 icon: const Icon(Icons.qr_code),

@@ -4,7 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ArrayBlockingQueue
 import kotlin.concurrent.thread
 
 /**
@@ -21,8 +21,8 @@ class AudioPlaybackService {
 
     private var audioTrack: AudioTrack? = null
     private var playbackThread: Thread? = null
-    private var isPlaying = false
-    private val audioQueue = ConcurrentLinkedQueue<ByteArray>()
+    @Volatile private var isPlaying = false
+    private val audioQueue = ArrayBlockingQueue<ByteArray>(5)
     private var volume = 1.0f
 
     fun start(): Boolean {
@@ -94,7 +94,10 @@ class AudioPlaybackService {
 
     fun write(data: ByteArray) {
         if (!isPlaying) return
-        audioQueue.offer(data)
+        if (!audioQueue.offer(data)) {
+            audioQueue.poll()
+            audioQueue.offer(data)
+        }
     }
 
     private fun playbackLoop() {

@@ -1,6 +1,9 @@
 package com.cribcall.cribcall
 
 import android.app.Service
+import android.Manifest
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.content.Intent
 import android.os.Binder
 import android.os.Build
@@ -27,6 +30,7 @@ class MonitorService : Service() {
     private var tlsManager: MonitorTlsManager? = null
     private var webSocketServer: ControlWebSocketServer? = null
     private var serverPort: Int? = null
+    private var cameraServiceEnabled = false
 
     // Event callbacks (set by MainActivity via binding)
     var onServerStarted: ((Int) -> Unit)? = null
@@ -95,6 +99,15 @@ class MonitorService : Service() {
         super.onDestroy()
     }
 
+    fun refreshCameraPermission() {
+        if (isRunning() && !cameraServiceEnabled && cameraAllowed()) {
+            startForegroundWithNotification()
+        }
+    }
+
+    private fun cameraAllowed() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
     private fun startForegroundWithNotification() {
         val notification = NotificationHelper.buildForegroundNotification(
             context = this,
@@ -108,11 +121,17 @@ class MonitorService : Service() {
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            if (cameraAllowed()) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
+                    cameraServiceEnabled = true
+                    return
+                } catch (e: SecurityException) {
+                    Log.i(logTag, "Camera service requires a foreground monitor", e)
+                }
+            }
+            startForeground(NOTIFICATION_ID, notification, baseType)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

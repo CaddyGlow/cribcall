@@ -131,10 +131,6 @@ class ControlClientController extends Notifier<ControlClientState> {
     _disposed = false;
     ref.onDispose(_shutdown);
 
-    // Wire up FCM noise events to be processed through our handler
-    FcmService.instance.onNoiseEvent = _handleFcmNoiseEvent;
-    FcmService.instance.addTokenRefreshListener(_onTokenRefresh);
-
     return const ControlClientState.idle();
   }
 
@@ -146,6 +142,10 @@ class ControlClientController extends Notifier<ControlClientState> {
   }) async {
     await disconnect();
     _disposed = false; // Reset after disconnect cleanup
+    // Wire up FCM noise events to be processed through our handler
+    FcmService.instance.onNoiseEvent = _handleFcmNoiseEvent;
+    FcmService.instance.addTokenRefreshListener(_onTokenRefresh);
+
     _clearLeaseState();
     _listenerDeviceId = identity.deviceId;
 
@@ -204,7 +204,11 @@ class ControlClientController extends Notifier<ControlClientState> {
         },
         onDone: () {
           _log('Connection closed');
-          state = const ControlClientState.idle();
+          state = ControlClientState.error(
+            remoteDeviceId: monitor.remoteDeviceId,
+            monitorName: monitor.monitorName,
+            error: 'Connection closed',
+          );
         },
       );
 
@@ -257,6 +261,7 @@ class ControlClientController extends Notifier<ControlClientState> {
 
       // WebRTC signaling messages - forward to UI/WebRTC layer
       case StartStreamResponseMessage():
+      case CameraSwitchedMessage():
       case WebRtcOfferMessage():
       case WebRtcAnswerMessage():
       case WebRtcIceMessage():
@@ -354,17 +359,7 @@ class ControlClientController extends Notifier<ControlClientState> {
     _log('Emitting noise event to stream');
     _noiseEventController.add(event);
 
-    // Check listener settings to determine action
-    final listenerSettings = ref.read(listenerSettingsProvider).asData?.value;
-    final defaultAction =
-        listenerSettings?.defaultAction ?? ListenerDefaultAction.notify;
 
-    _log('Noise event action: $defaultAction');
-
-    if (defaultAction == ListenerDefaultAction.autoOpenStream) {
-      // Auto-request WebRTC stream from monitor
-      _autoRequestStream(event.remoteDeviceId);
-    }
   }
 
   /// Handle monitor settings received via MONITOR_SETTINGS message.
@@ -730,7 +725,7 @@ class ControlClientController extends Notifier<ControlClientState> {
       return fcmToken;
     }
 
-    if (Platform.isLinux) {
+    if (Platform.isLinux || Platform.isAndroid) {
       final deviceId =
           _listenerDeviceId ??
           ref.read(identityProvider).asData?.value.deviceId;
@@ -751,33 +746,14 @@ class ControlClientController extends Notifier<ControlClientState> {
     return 'unknown';
   }
 
-  /// Automatically request WebRTC stream when noise event received.
-  Future<void> _autoRequestStream(String remoteDeviceId) async {
-    if (state.status != ControlClientStatus.connected) {
-      _log('Cannot auto-request stream: not connected');
-      return;
-    }
-
-    // Check if already streaming (avoid duplicate requests)
-    // For now, we send the request and let the monitor handle duplicates
-
-    _log('Auto-requesting audio stream for noise event');
-
-    try {
-      await requestStream(mediaType: 'audio');
-    } catch (e) {
-      _log('Auto-stream request failed: $e');
-    }
-  }
-
   /// Request a WebRTC stream from the connected monitor.
   /// [mediaType] can be "audio" or "audio_video".
-  Future<String> requestStream({String mediaType = 'audio'}) async {
+  Future<String> requestStream({String mediaType = 'audio', String? sessionId}) async {
     if (state.status != ControlClientStatus.connected) {
       throw StateError('Not connected to monitor');
     }
 
-    final sessionId = _uuid.v4();
+    sessionId ??= _uuid.v4();
     final message = StartStreamRequestMessage(
       sessionId: sessionId,
       mediaType: mediaType,
@@ -910,7 +886,7 @@ class ControlClientController extends Notifier<ControlClientState> {
   Future<void> disconnectAndClearSession() async {
     await _shutdown();
     // Clear persisted connection so we don't auto-reconnect on next launch
-    ref.read(appSessionProvider.notifier).setLastConnectedRemoteDeviceId(null);
+    await ref.read(appSessionProvider.notifier).setLastConnectedRemoteDeviceId(null);
   }
 
   Future<void> _shutdown() async {
@@ -937,8 +913,8 @@ class ControlClientController extends Notifier<ControlClientState> {
       await _connection?.close();
     } catch (_) {}
     _connection = null;
-    _client = null;
     await _unsubscribeNoiseLease();
+    _client = null;
     _clearLeaseState();
 
     // Note: Don't close broadcast stream controllers - they can't be reused after close,

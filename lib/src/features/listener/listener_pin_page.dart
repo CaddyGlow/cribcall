@@ -51,27 +51,22 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
   }
 
   Future<void> _initiatePairing() async {
-    final identity = ref.read(identityProvider);
-    if (!identity.hasValue) {
-      _logPairingPage('Waiting for identity to load before initiating pairing');
-      setState(() {
-        _status = 'Loading identity...';
-      });
-      await Future.delayed(const Duration(milliseconds: 500));
-      if (!mounted) return;
-      final identityRetry = ref.read(identityProvider);
-      if (!identityRetry.hasValue) {
-        setState(() {
-          _status = 'Identity not available';
-        });
-        return;
-      }
-    }
-
     setState(() {
       _connecting = true;
-      _status = 'Connecting to monitor...';
+      _status = null;
     });
+    try {
+      await ref.read(identityProvider.future);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _connecting = false;
+          _status = 'Could not prepare this device for pairing.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
 
     _logPairingPage('Initiating pairing protocol...');
     final result = await ref
@@ -79,7 +74,8 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
         .initiatePairing(
           advertisement: widget.advertisement,
           listenerIdentity: ref.read(identityProvider).requireValue,
-          listenerName: 'Listener',
+          listenerName:
+              ref.read(appSessionProvider).asData?.value.deviceName ?? 'Viewer',
         );
 
     if (!mounted) return;
@@ -91,7 +87,9 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
         _status = result.error;
       });
     } else {
-      _logPairingPage('Pairing initiated - comparison code: ${result.comparisonCode}');
+      _logPairingPage(
+        'Pairing initiated - comparison code: ${result.comparisonCode}',
+      );
       setState(() {
         _connecting = false;
         _status = null;
@@ -126,10 +124,10 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
     if (error == null) {
       // Success
       _logPairingPage('Pairing confirmed successfully');
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pairing successful')),
-      );
+      Navigator.of(context).pop(true);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Pairing successful')));
       return;
     }
 
@@ -166,18 +164,16 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
         children: [
           Text(
             'Pair with Monitor',
-            style: Theme.of(context)
-                .textTheme
-                .titleMedium
-                ?.copyWith(fontWeight: FontWeight.w800),
+            style: Theme.of(
+              context,
+            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 8),
           Text(
-            '${widget.advertisement.monitorName} - ${shortFingerprint(widget.advertisement.certFingerprint)}',
-            style: Theme.of(context)
-                .textTheme
-                .bodyMedium
-                ?.copyWith(color: AppColors.muted),
+            widget.advertisement.monitorName,
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(color: AppColors.muted),
           ),
           const SizedBox(height: 16),
           if (_connecting) ...[
@@ -196,8 +192,9 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
           ] else if (hasSession) ...[
             CcPairingCodeBox(
               comparisonCode: session.comparisonCode,
-              remainingSeconds:
-                  session.expiresAt.difference(DateTime.now()).inSeconds,
+              remainingSeconds: session.expiresAt
+                  .difference(DateTime.now())
+                  .inSeconds,
               helperText: 'Verify this code matches the monitor',
             ),
             const SizedBox(height: 16),
@@ -219,9 +216,9 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
                   const SizedBox(height: 8),
                   Text(
                     'Please tap "Accept" on the monitor device',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: AppColors.muted,
-                    ),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
                   ),
                 ],
               )
@@ -248,16 +245,12 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
             const SizedBox(height: 8),
             Text(
               _status!,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(color: Colors.red),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: Colors.red),
             ),
             const SizedBox(height: 8),
-            TextButton(
-              onPressed: _initiatePairing,
-              child: const Text('Retry'),
-            ),
+            TextButton(onPressed: _initiatePairing, child: const Text('Retry')),
           ],
         ],
       ),

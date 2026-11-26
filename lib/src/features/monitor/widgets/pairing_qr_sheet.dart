@@ -1,17 +1,10 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-import '../../../theme.dart';
-import '../../shared/widgets/cc_metric_row.dart';
+import 'package:flutter/services.dart';
 
 /// Shows a modal bottom sheet with the pairing QR code.
-void showPairingQrSheet(
-  BuildContext context, {
-  required String payload,
-  required Map<String, dynamic> payloadJson,
-}) {
+void showPairingQrSheet(BuildContext context, {required String payload}) {
   showModalBottomSheet(
     context: context,
     showDragHandle: true,
@@ -24,9 +17,9 @@ void showPairingQrSheet(
             children: [
               Text(
                 'Pairing QR',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 12),
               Center(
@@ -38,26 +31,18 @@ void showPairingQrSheet(
                 ),
               ),
               const SizedBox(height: 12),
-              CcMetricRow(
-                label: 'Payload size',
-                value: '${payload.length} bytes',
-              ),
-              CcMetricRow(
-                label: 'Monitor',
-                value: payloadJson['monitorName'] as String? ?? '',
-              ),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey.shade200),
-                ),
-                child: Text(
-                  const JsonEncoder.withIndent('  ').convert(payloadJson),
-                  style: const TextStyle(fontFamily: 'monospace'),
+              Center(
+                child: TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: payload));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Pairing details copied')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy),
+                  label: const Text('Copy pairing details'),
                 ),
               ),
             ],

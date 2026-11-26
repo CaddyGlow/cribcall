@@ -6,6 +6,8 @@ enum ControlMessageType {
   noiseEvent('NOISE_EVENT'),
   startStreamRequest('START_STREAM_REQUEST'),
   startStreamResponse('START_STREAM_RESPONSE'),
+  switchCamera('SWITCH_CAMERA'),
+  cameraSwitched('CAMERA_SWITCHED'),
   endStream('END_STREAM'),
   pinStream('PIN_STREAM'),
   webrtcOffer('WEBRTC_OFFER'),
@@ -99,11 +101,15 @@ class StartStreamResponseMessage extends ControlMessage {
     required this.sessionId,
     required this.accepted,
     this.reason,
+    this.canSwitchCamera = false,
+    this.canWatchBoth = false,
   });
 
   final String sessionId;
   final bool accepted;
   final String? reason;
+  final bool canSwitchCamera;
+  final bool canWatchBoth;
 
   @override
   ControlMessageType get type => ControlMessageType.startStreamResponse;
@@ -113,6 +119,8 @@ class StartStreamResponseMessage extends ControlMessage {
       sessionId: json['sessionId'] as String,
       accepted: json['accepted'] as bool,
       reason: json['reason'] as String?,
+      canSwitchCamera: json['canSwitchCamera'] == true,
+      canWatchBoth: json['canWatchBoth'] == true,
     );
   }
 
@@ -121,7 +129,30 @@ class StartStreamResponseMessage extends ControlMessage {
         'sessionId': sessionId,
         'accepted': accepted,
         if (reason != null) 'reason': reason,
+        if (canSwitchCamera) 'canSwitchCamera': true,
+        if (canWatchBoth) 'canWatchBoth': true,
       };
+}
+
+class SwitchCameraMessage extends ControlMessage {
+  SwitchCameraMessage(this.sessionId, this.requestId);
+  final String sessionId;
+  final String requestId;
+  @override
+  ControlMessageType get type => ControlMessageType.switchCamera;
+  @override
+  Map<String, dynamic> toJson() => {'sessionId': sessionId, 'requestId': requestId};
+}
+
+class CameraSwitchedMessage extends ControlMessage {
+  CameraSwitchedMessage(this.sessionId, this.requestId, this.success);
+  final String sessionId;
+  final String requestId;
+  final bool success;
+  @override
+  ControlMessageType get type => ControlMessageType.cameraSwitched;
+  @override
+  Map<String, dynamic> toJson() => {'sessionId': sessionId, 'requestId': requestId, 'success': success};
 }
 
 class EndStreamMessage extends ControlMessage {
@@ -392,6 +423,10 @@ class ControlMessageFactory {
         return StartStreamRequestMessage.fromJson(body);
       case ControlMessageType.startStreamResponse:
         return StartStreamResponseMessage.fromJson(body);
+      case ControlMessageType.switchCamera:
+        return SwitchCameraMessage(body['sessionId'] as String, body['requestId'] as String);
+      case ControlMessageType.cameraSwitched:
+        return CameraSwitchedMessage(body['sessionId'] as String, body['requestId'] as String, body['success'] as bool);
       case ControlMessageType.endStream:
         return EndStreamMessage.fromJson(body);
       case ControlMessageType.pinStream:
