@@ -29,6 +29,7 @@ android {
     }
 
     defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.cribcall.cribcall"
         // You can update the following values to match your application needs.
@@ -59,6 +60,11 @@ flutter {
 }
 
 dependencies {
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("org.opencv:opencv:4.12.0")
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
     // BouncyCastle for P-256 ECDSA mTLS in MonitorService
@@ -71,6 +77,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     testImplementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test:runner:1.5.2")
+    // Match the runner and JUnit already packaged by Flutter's integration_test plugin.
+    androidTestImplementation("junit:junit:4.12")
+    androidTestImplementation("androidx.test:runner:1.2.0")
 }

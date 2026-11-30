@@ -24,6 +24,7 @@ class ServiceIdentityBuilder {
     required DeviceIdentity identity,
     required String monitorName,
     List<String>? ips,
+    String? mdnsHostname,
     String? pairingToken,
   }) {
     return MonitorQrPayload(
@@ -31,6 +32,7 @@ class ServiceIdentityBuilder {
       monitorName: monitorName,
       certFingerprint: identity.certFingerprint,
       ips: ips,
+      mdnsHostname: mdnsHostname,
       pairingToken: pairingToken,
       service: QrServiceInfo(
         protocol: serviceProtocol,
@@ -46,12 +48,14 @@ class ServiceIdentityBuilder {
     required DeviceIdentity identity,
     required String monitorName,
     List<String>? ips,
+    String? mdnsHostname,
     String? pairingToken,
   }) {
     final payload = buildQrPayload(
       identity: identity,
       monitorName: monitorName,
       ips: ips,
+      mdnsHostname: mdnsHostname,
       pairingToken: pairingToken,
     );
     return canonicalizeJson(payload.toJson());

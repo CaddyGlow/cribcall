@@ -152,6 +152,10 @@ class MonitorService : Service() {
             // Parse trusted peers
             val trustedPeers = parseTrustedPeers(trustedPeersJson)
 
+            // A repeated start must release the old listening socket before binding
+            // its replacement. Otherwise clients can reach an orphaned server.
+            if (webSocketServer != null) stopServer()
+
             // Initialize TLS manager
             tlsManager = MonitorTlsManager(
                 serverCertDer = identity.certDer,

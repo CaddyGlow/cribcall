@@ -17,7 +17,8 @@ class ListenerScanQrPage extends ConsumerStatefulWidget {
 
 class _ListenerScanQrPageState extends ConsumerState<ListenerScanQrPage> {
   final _input = TextEditingController();
-  bool _manual = defaultTargetPlatform == TargetPlatform.linux;
+  bool _manual = defaultTargetPlatform == TargetPlatform.linux ||
+      defaultTargetPlatform == TargetPlatform.macOS;
   bool _pairing = false;
   String? _error;
 
@@ -51,7 +52,7 @@ class _ListenerScanQrPageState extends ConsumerState<ListenerScanQrPage> {
                   ad.certFingerprint == payload.certFingerprint,
             )
             .firstOrNull;
-        final ip = ad?.ip ?? payload.ips?.firstOrNull;
+        final ip = ad?.ip ?? payload.ips?.firstOrNull ?? payload.mdnsHostname;
         if (ip == null) {
           throw StateError('Open Monitor on the other device and try again.');
         }
@@ -61,11 +62,13 @@ class _ListenerScanQrPageState extends ConsumerState<ListenerScanQrPage> {
           isScrollControlled: true,
           builder: (_) => SingleChildScrollView(
             child: ListenerPinPage(
+              alternateHosts: payload.ips ?? const [],
               advertisement: MdnsAdvertisement(
                 remoteDeviceId: payload.remoteDeviceId,
                 monitorName: payload.monitorName,
                 certFingerprint: payload.certFingerprint,
                 ip: ip,
+                mdnsHostname: payload.mdnsHostname ?? ad?.mdnsHostname,
                 controlPort: payload.service.controlPort,
                 pairingPort: payload.service.pairingPort,
                 version: payload.service.version,

@@ -1,7 +1,7 @@
 # CribCall - Full Spec (LAN-only, mTLS + WebRTC)
 
 **Version:** 0.3
-**Platforms:** Android, Linux (Flutter); iOS planned
+**Platforms:** Android, iOS and Linux (Flutter)
 
 ---
 
@@ -94,7 +94,6 @@
 - Cloud recording/history of media.
 - Advanced AI / ML analysis.
 - Smart home integrations.
-- iOS platform (planned for v2).
 
 ---
 
@@ -179,7 +178,7 @@
 - FR1.4: Each device creates a self-signed X.509 certificate with the P-256 public key.
 - FR1.5: Canonical device identity is the **certificate fingerprint**: `certFingerprint = SHA-256(selfSignedCertDER)` as hex string. This value is pinned in QR/mDNS, pairing transcripts, and mTLS validation.
 - FR1.6: All JSON used in security-sensitive contexts (pairing transcripts, HMAC inputs) is serialized using RFC 8785 (JCS) canonicalization.
-- FR1.7: Device name is resolved from platform (Android Settings/Build, hostname on Linux).
+- FR1.7: Device name is resolved from platform (Android Settings/Build, device name on iOS, hostname on Linux).
 
 #### FR2 - QR Pairing
 
@@ -188,11 +187,12 @@
   - `monitorName`: Display name
   - `certFingerprint`: SHA-256 hex over self-signed cert DER
   - `ips`: Array of IP addresses (IPv4/IPv6)
+  - `mdnsHostname`: Optional resolved DNS-SD SRV target ending in `.local`, without the trailing root dot.
   - `controlPort`: mTLS WebSocket port
   - `pairingPort`: TLS pairing endpoint port
   - `version`: Protocol version
 
-- FR2.2: Listener scans QR, pins `certFingerprint`, resolves IP from mDNS or uses QR IPs.
+- FR2.2: The listener pins `certFingerprint` and can pair using the reported mDNS hostname or the IP addresses in the QR code.
 - FR2.3: Listener connects to `/pair/init` with TLS (server cert pinned), exchanges P-256 ECDH public keys.
 - FR2.4: Both devices derive 6-digit comparison code from ECDH shared secret via HKDF-SHA256.
 - FR2.5: User confirms code matches on both devices; listener sends `/pair/confirm` with HMAC auth tag.
@@ -225,6 +225,7 @@
   - Cooldown (seconds between events, e.g., 2, 4, 8).
   - Input device selection (platform-specific).
   - Input gain (0-200%).
+- A paired viewer can set the monitor's microphone gain during capture. The setting applies to all viewers and persists across restarts.
 
 - FR4.3: Per-listener subscription settings:
   - Individual threshold override.
@@ -359,7 +360,7 @@
 
 ### 1.8 Risks
 
-- iOS background restrictions (iOS not yet implemented).
+- iOS interrupts camera capture in the background and can suspend idle LAN connections.
 - Android foreground service restrictions on newer API levels.
 - WebRTC interop and stability across platforms.
 - FCM dependency for background notifications (mitigated by WebSocket-only fallback).
@@ -452,6 +453,7 @@ All devices use `deviceId` as their unique identifier. The `certFingerprint` is 
   "remoteDeviceId": "M1-UUID",
   "monitorName": "Nursery",
   "certFingerprint": "abcd1234...",
+  "mdnsHostname": "nursery.local",
   "ips": ["192.168.1.100", "fe80::1"],
   "controlPort": 48080,
   "pairingPort": 48081,
@@ -630,6 +632,7 @@ Example encoded message:
 **Stream control:**
 - `START_STREAM_REQUEST`: `{type, sessionId, mediaType}`
 - `START_STREAM_RESPONSE`: `{type, sessionId, accepted, reason?, canSwitchCamera?, canWatchBoth?}`. Omitted capabilities default to false. A viewer may request mediaType `audio_dual_video` when canWatchBoth is true. The monitor sends two video streams and a single audio feed.
+- `MONITOR_SETTINGS` includes the confirmed `audioInputGain` and optional boolean `canSetMicrophoneGain` (defaults to false). A paired viewer can send `SET_MICROPHONE_GAIN` with a string `requestId` and integer `percent` from 0 to 200 when the monitor advertises support. The monitor saves and applies the gain, broadcasts updated settings, and acknowledges the requester with `MICROPHONE_GAIN_RESULT` and the same `requestId`. A rejected request includes an `error` and does not change the gain.
 - `SWITCH_CAMERA`: `{type, sessionId, requestId}`. The authenticated viewer may switch cameras on its own active video session.
 - `CAMERA_SWITCHED`: `{type, sessionId, requestId, success}`. The monitor reports the outcome on the requesting connection.
 - `END_STREAM`: `{type, sessionId}`
@@ -681,7 +684,7 @@ final config = RTCConfiguration(
 **Codecs:**
 
 - Audio: Opus at 48 kHz, mono, 24-32 kbps target.
-- Video: H.264 baseline/high (hardware-accelerated), 720p @ 30fps max.
+- In Auto, single-camera capture targets 720p at 15 fps and WebRTC can reduce frame size or rate. With an Android monitor advertising `canSetVideoResolution`, a viewer can query its active track over the authenticated control connection using `cameraResolution` and select a supported fixed size or `auto`. Fixed mode preserves the requested dimensions and allows the frame rate to drop. The viewer remembers the preference per lens.
 
 **Signaling via WebSocket:**
 
@@ -748,6 +751,8 @@ final config = RTCConfiguration(
 **Per-listener filtering:**
 
 - Each subscription can override threshold and cooldown.
+- Monitors advertising `supportsQuietThresholds` accept an optional `soundTrigger` object in the noise subscription. It contains `automatic` (boolean), `manualDb` (absolute dBFS) and `marginDb` (dB above background). Both levels are finite decimal strings to preserve precision in canonical messages. Older clients can still send the integer percentage threshold.
+- Manual and Auto are evaluated on the monitor for each active subscription, independently of live streaming. Auto uses the lower quartile of the last eight seconds of short RMS windows and defaults to a 6 dB margin. Switching modes preserves both values. Digital silence never triggers either mode.
 - Events filtered before delivery based on subscription settings.
 
 ---
@@ -765,6 +770,12 @@ final config = RTCConfiguration(
 - `MonitorService`: Foreground service with `FOREGROUND_SERVICE_TYPE_DATA_SYNC`.
   - Hosts mTLS WebSocket server.
   - Manages trusted peer connections.
+
+**iOS (both roles)**
+
+- Bonjour advertises and discovers monitors. iOS uses the shared Dart mTLS control server and client.
+- Enabling monitoring starts microphone capture while the app is in the foreground. Active recording or playback can continue through the audio background mode. Keep the monitor in the foreground for live video, visual detections and the front screen light.
+- APNs delivers visible Firebase noise alerts to configured viewers. LAN-only builds use the control connection while it is active.
 
 **Android (Listener)**
 
@@ -920,3 +931,33 @@ Deleting identity clears all trust anchors; device must be re-paired.
 - 44x44px minimum touch targets.
 - VoiceOver/TalkBack labels for all interactive elements.
 - High contrast mode support.
+
+### Detection journal
+
+On the paired control WebSocket, `JOURNAL_REQUEST` carries a client-generated `requestId`. The monitor returns `JOURNAL_RESULT` with the same ID and `entries` in newest-first capture order. Each sound entry contains `kind` ('noise'), `timestamp` (epoch milliseconds), and `peak` (detector level). An empty list means no entries, and null indicates a read failure. The monitor keeps up to 1,000 entries and 256 MiB of journal media across viewer disconnects and process restarts.
+
+Entries can include an opaque `audioId` for up to three seconds of preceding 16 kHz mono PCM. Request an individual excerpt using `JOURNAL_AUDIO` with `requestId`, `audioId`, and `reply=false`. The reply carries the same IDs, `reply=true`, and base64 PCM when available.
+
+`CAMERA_ZONE` carries `requestId`, `camera` (front or rear), `operation` (get/set), and `edges` (normalized left, top, right, bottom or null for the whole frame). The monitor persists edits and responds with operation result or error.
+
+`DETECTION_COMMAND` carries `requestId`, `operation` (list/enroll), and `fields`. Enroll specifies kind (face/voice), name for a new profile or personId for an existing profile. Voice enrollment may supply a journal audioId and normalized start/end positions. A successful response carries operation result and profiles with stable IDs, names and sample counts. Samples stay on the monitor.
+
+Camera zone writes enable visual monitoring on Android and iOS. A `disable` operation releases that camera when idle. The optional `personId` restricts visual journal entries to a selected profile. The monitor uses a live camera track when available or its own camera while the viewer is disconnected. If both zones are enabled with no viewer, it alternates cameras. Saving a face and voice to one profile or merging two profiles is an explicit client operation.
+
+Journal requests optionally carry `after`, the last event ID from a previous page. Each response contains up to 30 entries. Camera entries carry a camera name, an opaque clip ID and a list of epoch-millisecond frame timestamps. Clips contain JPEG frames captured in the three seconds ending at the event, played with the accompanying mono PCM where available. Clients fetch frames individually. Audio-only entries remain available when cameras are disabled. The Detection panel can enable or disable individual sound labels. Classification on Android and iOS runs locally on sound detections. Recognition scores are approximate.
+
+The `DETECTION_COMMAND` channel also accepts rename, merge, preview and frame operations. Journal enrollment can specify a clip frame and normalized face position, or an audio excerpt and normalized segment. Including its event ID updates the reviewed journal entry. Explicit enrollment stores samples under the chosen profile. Confident matches reuse that profile. Unknowns form separate face and voice groups.
+
+### Bundled Android and iOS recognition models
+
+- [TensorFlow YAMNet audio classifier and labels](https://github.com/tensorflow/tflite-support/tree/master/tensorflow_lite_support/metadata/python/tests/testdata/audio_classifier).
+- [OpenCV YuNet face detector](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) and [SFace face recognizer](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface).
+- [WavLM speaker verification](https://huggingface.co/microsoft/wavlm-base-plus-sv), using the [quantized ONNX conversion](https://huggingface.co/Xenova/wavlm-base-plus-sv).
+
+### Paired monitor recognition sync
+
+While the viewer is open, it periodically reconciles recognition profiles with each reachable paired monitor over its pinned mTLS control connection. Format 1 uses `profilePage` to compare a snapshot digest and fetch up to eight ordered records after a cursor. `profileImport` merges records by profile ID and template hash so retries do not duplicate enrollment. The viewer stores merged profiles locally and relays them to the other paired monitors on subsequent scans. Journal media and original enrollment recordings stay on the device that captured them.
+
+On the camera wall, the viewer requests the latest journal page every four seconds on each open monitor connection. A paired viewer can send a `recordCamera` detection command with its own active `sessionId`, negotiated video `trackId`, and boolean `start`. Monitors finalize active video-only MP4 recordings when the stream ends. Android saves these files under Movies/CribCall and iOS saves them under Documents/CribCall. Repeated starts for the same track return the current recording path.
+
+A viewer may request read-only face boxes using a `faceOverlay` detection command scoped to its active session ID and negotiated video track ID. A response carries normalized image bounds, source aspect ratio and display name for each face. Unknown or ambiguous matches display as “Unidentified face.” Original frame data and recognition vectors stay on the monitor.

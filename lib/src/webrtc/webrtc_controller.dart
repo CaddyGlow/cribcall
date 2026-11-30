@@ -1,3 +1,4 @@
+import '../sound/stereo_pcm.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
 
@@ -74,6 +75,8 @@ class StreamingController extends Notifier<StreamingState> {
   StreamSubscription<ControlMessage>? _signalingSubscription;
 
   /// Stream of audio data received via data channel (for Android monitors).
+  final _directions = StreamController<String>.broadcast();
+  Stream<String> get directions => _directions.stream;
   final _audioDataController = StreamController<Uint8List>.broadcast();
   Stream<Uint8List> get audioDataStream => _audioDataController.stream;
 
@@ -197,6 +200,9 @@ class StreamingController extends Notifier<StreamingState> {
         onConnectionState: (next) {
           if (state.sessionId == sessionId) _onConnectionState(next);
         },
+        onDirection: (value) {
+          if (!_directions.isClosed) _directions.add(value);
+        },
         onAudioData: _onAudioData,
       );
 
@@ -281,6 +287,7 @@ class StreamingController extends Notifier<StreamingState> {
     }
   }
 
+  bool swapAudioChannels = false;
   int _audioDataCount = 0;
 
   void _onAudioData(Uint8List data) {
@@ -291,7 +298,7 @@ class StreamingController extends Notifier<StreamingState> {
       );
     }
     if (!_audioDataController.isClosed) {
-      _audioDataController.add(data);
+      _audioDataController.add(swapAudioChannels && StereoPcm.matches(data) ? StereoPcm.swapped(data) : data);
     }
   }
 
@@ -438,6 +445,7 @@ class StreamingController extends Notifier<StreamingState> {
     _signalingSubscription?.cancel();
     _signalingSubscription = null;
     _closeSession();
+    await _directions.close();
     await _audioDataController.close();
   }
 

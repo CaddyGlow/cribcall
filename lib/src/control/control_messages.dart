@@ -3,6 +3,11 @@ import 'dart:convert';
 /// WebSocket control message types (post-pairing).
 /// These are exchanged over the mTLS WebSocket connection.
 enum ControlMessageType {
+  cameraZone('CAMERA_ZONE'),
+  detectionCommand('DETECTION_COMMAND'),
+  journalAudio('JOURNAL_AUDIO'),
+  journalRequest('JOURNAL_REQUEST'),
+  journalResult('JOURNAL_RESULT'),
   noiseEvent('NOISE_EVENT'),
   startStreamRequest('START_STREAM_REQUEST'),
   startStreamResponse('START_STREAM_RESPONSE'),
@@ -17,6 +22,8 @@ enum ControlMessageType {
   pong('PONG'),
   fcmTokenUpdate('FCM_TOKEN_UPDATE'),
   monitorSettings('MONITOR_SETTINGS'),
+  setMicrophoneGain('SET_MICROPHONE_GAIN'),
+  microphoneGainResult('MICROPHONE_GAIN_RESULT'),
   getMonitorSettings('GET_MONITOR_SETTINGS'),
   updateListenerSettings('UPDATE_LISTENER_SETTINGS');
 
@@ -43,16 +50,101 @@ abstract class ControlMessage {
   String toJsonString() => jsonEncode(toWireJson());
 }
 
+class CameraZoneMessage extends ControlMessage {
+  CameraZoneMessage(
+    this.requestId,
+    this.camera,
+    this.operation,
+    this.edges, {
+    this.personId,
+    this.enabled,
+  });
+  final String? personId;
+  final bool? enabled;
+  final String requestId;
+  final String camera;
+  final String operation;
+  final List<dynamic>? edges;
+  @override
+  ControlMessageType get type => ControlMessageType.cameraZone;
+  @override
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    'camera': camera,
+    'operation': operation,
+    'edges': edges,
+    'personId': personId,
+    'enabled': enabled,
+  };
+}
+
+class DetectionCommand extends ControlMessage {
+  DetectionCommand(this.requestId, this.operation, this.fields);
+  final String requestId;
+  final String operation;
+  final Map<String, dynamic> fields;
+  @override
+  ControlMessageType get type => ControlMessageType.detectionCommand;
+  @override
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    'operation': operation,
+    'fields': fields,
+  };
+}
+
+class JournalAudio extends ControlMessage {
+  JournalAudio(this.requestId, this.audioId, {this.reply = false, this.pcm});
+  final String requestId;
+  final String audioId;
+  final bool reply;
+  final String? pcm;
+  @override
+  ControlMessageType get type => ControlMessageType.journalAudio;
+  @override
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    'audioId': audioId,
+    'reply': reply,
+    if (pcm != null) 'pcm': pcm,
+  };
+}
+
+class JournalRequest extends ControlMessage {
+  JournalRequest(this.requestId, [this.after]);
+  final String? after;
+  final String requestId;
+  @override
+  ControlMessageType get type => ControlMessageType.journalRequest;
+  @override
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    if (after != null) 'after': after,
+  };
+}
+
+class JournalResult extends ControlMessage {
+  JournalResult(this.requestId, this.entries);
+  final String requestId;
+  final List<Map<String, dynamic>>? entries;
+  @override
+  ControlMessageType get type => ControlMessageType.journalResult;
+  @override
+  Map<String, dynamic> toJson() => {'requestId': requestId, 'entries': entries};
+}
+
 class NoiseEventMessage extends ControlMessage {
   NoiseEventMessage({
     required this.deviceId,
     required this.timestamp,
     required this.peakLevel,
+    this.label,
   });
 
   final String deviceId;
   final int timestamp;
   final int peakLevel;
+  final String? label;
 
   @override
   ControlMessageType get type => ControlMessageType.noiseEvent;
@@ -62,15 +154,17 @@ class NoiseEventMessage extends ControlMessage {
       deviceId: json['deviceId'] as String,
       timestamp: json['timestamp'] as int,
       peakLevel: json['peakLevel'] as int,
+      label: json['label'] as String?,
     );
   }
 
   @override
   Map<String, dynamic> toJson() => {
-        'deviceId': deviceId,
-        'timestamp': timestamp,
-        'peakLevel': peakLevel,
-      };
+    'deviceId': deviceId,
+    'timestamp': timestamp,
+    'peakLevel': peakLevel,
+    if (label != null) 'label': label,
+  };
 }
 
 class StartStreamRequestMessage extends ControlMessage {
@@ -314,6 +408,9 @@ class FcmTokenUpdateMessage extends ControlMessage {
 /// Sent on connection and in response to GetMonitorSettingsMessage.
 class MonitorSettingsMessage extends ControlMessage {
   MonitorSettingsMessage({
+    this.canSetMicrophoneGain = false,
+    this.supportsQuietThresholds = false,
+    this.canSetVideoResolution = false,
     required this.threshold,
     required this.minDurationMs,
     required this.cooldownSeconds,
@@ -326,6 +423,9 @@ class MonitorSettingsMessage extends ControlMessage {
   final int minDurationMs;
   final int cooldownSeconds;
   final int audioInputGain;
+  final bool canSetMicrophoneGain;
+  final bool supportsQuietThresholds;
+  final bool canSetVideoResolution;
   final String autoStreamType; // "none" | "audio" | "audioVideo"
   final int autoStreamDurationSec;
 
@@ -334,6 +434,9 @@ class MonitorSettingsMessage extends ControlMessage {
 
   factory MonitorSettingsMessage.fromJson(Map<String, dynamic> json) {
     return MonitorSettingsMessage(
+      canSetMicrophoneGain: json['canSetMicrophoneGain'] == true,
+      supportsQuietThresholds: json['supportsQuietThresholds'] == true,
+      canSetVideoResolution: json['canSetVideoResolution'] == true,
       threshold: json['threshold'] as int,
       minDurationMs: json['minDurationMs'] as int,
       cooldownSeconds: json['cooldownSeconds'] as int,
@@ -349,9 +452,41 @@ class MonitorSettingsMessage extends ControlMessage {
         'minDurationMs': minDurationMs,
         'cooldownSeconds': cooldownSeconds,
         'audioInputGain': audioInputGain,
+        if (canSetMicrophoneGain) 'canSetMicrophoneGain': true,
+        if (supportsQuietThresholds) 'supportsQuietThresholds': true,
+        if (canSetVideoResolution) 'canSetVideoResolution': true,
         'autoStreamType': autoStreamType,
         'autoStreamDurationSec': autoStreamDurationSec,
       };
+}
+
+class SetMicrophoneGain extends ControlMessage {
+  SetMicrophoneGain(this.requestId, this.percent);
+
+  final String requestId;
+  final int percent;
+
+  @override
+  ControlMessageType get type => ControlMessageType.setMicrophoneGain;
+
+  @override
+  Map<String, dynamic> toJson() => {'requestId': requestId, 'percent': percent};
+}
+
+class MicrophoneGainResult extends ControlMessage {
+  MicrophoneGainResult(this.requestId, {this.error});
+
+  final String requestId;
+  final String? error;
+
+  @override
+  ControlMessageType get type => ControlMessageType.microphoneGainResult;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    if (error != null) 'error': error,
+  };
 }
 
 /// Message sent by Listener to Monitor to request current settings.
@@ -417,6 +552,38 @@ class ControlMessageFactory {
     final body = Map<String, dynamic>.of(json)..remove('type');
 
     switch (type) {
+      case ControlMessageType.cameraZone:
+        return CameraZoneMessage(
+          body['requestId'] as String,
+          body['camera'] as String,
+          body['operation'] as String,
+          body['edges'] as List?,
+          personId: body['personId'] as String?,
+          enabled: body['enabled'] as bool?,
+        );
+      case ControlMessageType.detectionCommand:
+        return DetectionCommand(
+          body['requestId'] as String,
+          body['operation'] as String,
+          body['fields'] as Map<String, dynamic>,
+        );
+      case ControlMessageType.journalAudio:
+        return JournalAudio(
+          body['requestId'] as String,
+          body['audioId'] as String,
+          reply: body['reply'] as bool,
+          pcm: body['pcm'] as String?,
+        );
+      case ControlMessageType.journalRequest:
+        return JournalRequest(
+          body['requestId'] as String,
+          body['after'] as String?,
+        );
+      case ControlMessageType.journalResult:
+        return JournalResult(
+          body['requestId'] as String,
+          (body['entries'] as List?)?.cast<Map<String, dynamic>>(),
+        );
       case ControlMessageType.noiseEvent:
         return NoiseEventMessage.fromJson(body);
       case ControlMessageType.startStreamRequest:
@@ -445,6 +612,10 @@ class ControlMessageFactory {
         return FcmTokenUpdateMessage.fromJson(body);
       case ControlMessageType.monitorSettings:
         return MonitorSettingsMessage.fromJson(body);
+      case ControlMessageType.setMicrophoneGain:
+        return SetMicrophoneGain(body['requestId'] as String, body['percent'] as int);
+      case ControlMessageType.microphoneGainResult:
+        return MicrophoneGainResult(body['requestId'] as String, error: body['error'] as String?);
       case ControlMessageType.getMonitorSettings:
         return GetMonitorSettingsMessage.fromJson(body);
       case ControlMessageType.updateListenerSettings:

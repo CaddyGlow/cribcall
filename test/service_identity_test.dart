@@ -72,7 +72,7 @@ void main() {
     expect(jsonString.contains('"transport":"$kTransportHttpWs"'), isTrue);
   });
 
-  test('QR payload string includes IPs when provided', () async {
+  test('QR payload includes the resolved mDNS hostname alongside IPs', () async {
     final identity = await DeviceIdentity.generate(deviceId: 'device-abc');
     const builder = ServiceIdentityBuilder(
       serviceProtocol: 'baby-monitor',
@@ -85,8 +85,10 @@ void main() {
       identity: identity,
       monitorName: 'Room',
       ips: ['192.168.1.100'],
+      mdnsHostname: 'phone-2.local',
     );
     expect(jsonString.contains('"ips"'), isTrue);
     expect(jsonString.contains('192.168.1.100'), isTrue);
+    expect(jsonString, contains('"mdnsHostname":"phone-2.local"'));
   });
 }

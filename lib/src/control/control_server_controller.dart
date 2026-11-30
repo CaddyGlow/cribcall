@@ -4,9 +4,21 @@
 /// noise subscriptions, and WebRTC streaming coordination.
 library;
 
+import '../domain/sound_trigger.dart';
 import 'dart:async';
+
+import '../storage/detection_journal.dart';
+import '../sound/scene_motion.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../storage/detection_zones.dart';
+import '../storage/people_repository.dart';
+import '../storage/recognition_snapshot.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' show Offset, Rect;
+
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'package:collection/collection.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,7 +35,6 @@ import '../utils/canonical_json.dart';
 import '../utils/logger.dart';
 import '../webrtc/monitor_streaming_controller.dart';
 import 'android_control_server.dart';
-import 'ios_control_server.dart';
 import 'control_connection.dart';
 import 'control_messages.dart';
 import 'control_server.dart' as server;
@@ -131,12 +142,10 @@ bool _setEquals<T>(Set<T> a, Set<T> b) {
 // -----------------------------------------------------------------------------
 
 class ControlServerController extends Notifier<ControlServerState> {
-  // Dart-only server (non-Android/iOS platforms)
+  // Dart-only server (iOS and desktop)
   server.ControlServer? _server;
   // Android native server (foreground service)
   AndroidControlServer? _androidServer;
-  // iOS native server
-  IOSControlServer? _iOSServer;
 
   bool _starting = false;
   final Map<String, ControlConnection> _connections = {};
@@ -144,12 +153,8 @@ class ControlServerController extends Notifier<ControlServerState> {
   final Map<String, String> _nativeConnections = {};
   StreamSubscription<server.ControlServerEvent>? _eventSub;
   StreamSubscription<AndroidControlServerEvent>? _androidEventSub;
-  StreamSubscription<IOSControlServerEvent>? _iOSEventSub;
   FcmSender? _fcmSender;
   WebhookSender? _webhookSender;
-
-  /// Whether we're using a native server (Android or iOS).
-  bool get _useNativeServer => Platform.isAndroid || Platform.isIOS;
 
   @override
   ControlServerState build() {
@@ -184,11 +189,7 @@ class ControlServerController extends Notifier<ControlServerState> {
 
     _starting = true;
 
-    final platformStr = Platform.isAndroid
-        ? 'android-native'
-        : Platform.isIOS
-            ? 'ios-native'
-            : 'dart';
+    final platformStr = Platform.isAndroid ? 'android-native' : 'dart';
     _log(
       'Starting control server port=$port '
       'trusted=${trustedFingerprints.length} '
@@ -210,12 +211,6 @@ class ControlServerController extends Notifier<ControlServerState> {
           identity: identity,
           trustedPeers: trustedPeers,
         );
-      } else if (Platform.isIOS) {
-        await _startIOSServer(
-          port: port,
-          identity: identity,
-          trustedPeers: trustedPeers,
-        );
       } else {
         await _startDartServer(
           port: port,
@@ -231,9 +226,7 @@ class ControlServerController extends Notifier<ControlServerState> {
 
       final actualPort = Platform.isAndroid
           ? (_androidServer?.boundPort ?? port)
-          : Platform.isIOS
-              ? (_iOSServer?.boundPort ?? port)
-              : (_server?.boundPort ?? port);
+          : (_server?.boundPort ?? port);
       _log(
         'Control server running on port $actualPort '
         'trusted=${trustedFingerprints.length} '
@@ -246,6 +239,7 @@ class ControlServerController extends Notifier<ControlServerState> {
         fingerprint: identity.certFingerprint,
         deviceId: identity.deviceId,
       );
+      if (Platform.isAndroid || Platform.isIOS) _startVisualJournal();
     } catch (e) {
       _log('Control server start failed: $e');
       state = ControlServerState.error(
@@ -300,84 +294,6 @@ class ControlServerController extends Notifier<ControlServerState> {
     // Listen for server events
     _androidEventSub?.cancel();
     _androidEventSub = _androidServer!.events.listen(_handleAndroidServerEvent);
-  }
-
-  /// Start the iOS native control server.
-  Future<void> _startIOSServer({
-    required int port,
-    required DeviceIdentity identity,
-    required List<TrustedPeer> trustedPeers,
-  }) async {
-    _iOSServer ??= IOSControlServer();
-
-    await _iOSServer!.start(
-      port: port,
-      identity: identity,
-      trustedPeers: trustedPeers,
-    );
-
-    // Listen for server events
-    _iOSEventSub?.cancel();
-    _iOSEventSub = _iOSServer!.events.listen(_handleIOSServerEvent);
-  }
-
-  /// Handle events from the iOS native control server.
-  void _handleIOSServerEvent(IOSControlServerEvent event) {
-    switch (event) {
-      case IOSServerStarted(:final port):
-        _log('iOS server started on port $port');
-
-      case IOSServerError(:final error):
-        _log('iOS server error: $error');
-        state = ControlServerState.error(
-          error: error,
-          port: state.port,
-          trustedFingerprints: state.trustedFingerprints,
-          fingerprint: state.fingerprint,
-          deviceId: state.deviceId,
-        );
-
-      case IOSClientConnected(
-        :final connectionId,
-        :final fingerprint,
-        :final remoteAddress,
-      ):
-        _log(
-          'iOS client connected: $connectionId '
-          'peer=${shortFingerprint(fingerprint)} remote=$remoteAddress',
-        );
-        _nativeConnections[connectionId] = fingerprint;
-        state = state.copyWithConnectionCount(_nativeConnections.length);
-        // Send monitor settings to newly connected listener
-        unawaited(_sendMonitorSettingsToConnection(connectionId));
-
-      case IOSClientDisconnected(:final connectionId, :final reason):
-        _log('iOS client disconnected: $connectionId reason=$reason');
-        _nativeConnections.remove(connectionId);
-        // Clean up any streaming sessions for this connection
-        ref
-            .read(monitorStreamingProvider.notifier)
-            .endSessionsForConnection(connectionId);
-        state = state.copyWithConnectionCount(_nativeConnections.length);
-
-      case IOSWsMessage(:final connectionId, :final messageJson):
-        _handleNativeWsMessage(connectionId, messageJson);
-
-      case IOSHttpRequest(
-        :final requestId,
-        :final method,
-        :final path,
-        :final fingerprint,
-        :final bodyJson,
-      ):
-        unawaited(_handleNativeHttpRequest(
-          requestId: requestId,
-          method: method,
-          path: path,
-          fingerprint: fingerprint,
-          bodyJson: bodyJson,
-        ));
-    }
   }
 
   void _handleServerEvent(server.ControlServerEvent event) {
@@ -464,7 +380,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     }
   }
 
-  /// Handle WebSocket messages from native (Android/iOS) server.
+  /// Handle WebSocket messages from native (Android) server.
   void _handleNativeWsMessage(String connectionId, String messageJson) {
     final fingerprint = _nativeConnections[connectionId];
     if (fingerprint == null) {
@@ -484,7 +400,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     }
   }
 
-  /// Handle a control message from native (Android/iOS) connection.
+  /// Handle a control message from native (Android) connection.
   void _handleNativeMessage(
     String connectionId,
     String fingerprint,
@@ -504,6 +420,14 @@ class ControlServerController extends Notifier<ControlServerState> {
       // WebRTC signaling messages
       case StartStreamRequestMessage(:final sessionId, :final mediaType):
         _handleStreamRequest(connectionId, sessionId, mediaType);
+      case CameraZoneMessage():
+        unawaited(_handleZone(connectionId, message));
+      case JournalAudio(reply: false):
+        unawaited(_sendAudio(connectionId, message));
+      case DetectionCommand():
+        unawaited(_handlePeople(connectionId, message));
+      case JournalRequest():
+        unawaited(_sendJournal(connectionId, message));
       case SwitchCameraMessage():
         ref.read(monitorStreamingProvider.notifier).switchCamera(connectionId, message);
 
@@ -518,6 +442,8 @@ class ControlServerController extends Notifier<ControlServerState> {
 
       case GetMonitorSettingsMessage():
         unawaited(_sendMonitorSettingsToConnection(connectionId));
+      case SetMicrophoneGain():
+        unawaited(_setMicrophoneGain(connectionId, fingerprint, message));
 
       case UpdateListenerSettingsMessage(
         :final threshold,
@@ -539,7 +465,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     }
   }
 
-  /// Handle FCM token update from native (Android/iOS) connection.
+  /// Handle FCM token update from native (Android) connection.
   Future<void> _handleNativeFcmTokenUpdate({
     required String connectionId,
     required String fingerprint,
@@ -583,7 +509,7 @@ class ControlServerController extends Notifier<ControlServerState> {
         );
   }
 
-  /// Handle HTTP request from native (Android/iOS) server.
+  /// Handle HTTP request from native (Android) server.
   Future<void> _handleNativeHttpRequest({
     required String requestId,
     required String method,
@@ -647,17 +573,13 @@ class ControlServerController extends Notifier<ControlServerState> {
     }
   }
 
-  /// Send HTTP response via native (Android/iOS) server.
+  /// Send HTTP response via native (Android) server.
   Future<void> _respondNativeHttp(
     String requestId,
     int statusCode,
     String? bodyJson,
   ) async {
-    if (Platform.isAndroid) {
-      await _androidServer?.respondHttp(requestId, statusCode, bodyJson);
-    } else if (Platform.isIOS) {
-      await _iOSServer?.respondHttp(requestId, statusCode, bodyJson);
-    }
+    await _androidServer?.respondHttp(requestId, statusCode, bodyJson);
   }
 
   Future<void> _respondNativeHealth(
@@ -796,6 +718,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     final fcmToken = body['fcmToken'];
     final platform = body['platform'];
     final leaseSeconds = body['leaseSeconds'];
+    final soundTrigger = SoundTrigger.tryParse(body['soundTrigger']);
     final threshold = body['threshold'];
     final cooldownSeconds = body['cooldownSeconds'];
     final autoStreamTypeName = body['autoStreamType'];
@@ -810,6 +733,7 @@ class ControlServerController extends Notifier<ControlServerState> {
       'deviceId',
       'pairingId',
       'subscriptionId',
+      'soundTrigger',
       'threshold',
       'cooldownSeconds',
       'autoStreamType',
@@ -971,6 +895,18 @@ class ControlServerController extends Notifier<ControlServerState> {
       }
     }
 
+    if (body.containsKey('soundTrigger') && soundTrigger == null) {
+      await _respondNativeHttp(
+        requestId,
+        400,
+        canonicalizeJson({
+          'error': 'invalid_sound_trigger',
+          'message': 'soundTrigger requires a mode and finite manualDb and marginDb numbers',
+        }),
+      );
+      return;
+    }
+
     if (threshold != null && threshold is! int) {
       await _respondNativeHttp(
         requestId,
@@ -1017,6 +953,7 @@ class ControlServerController extends Notifier<ControlServerState> {
         leaseSeconds: leaseSeconds as int?,
         remoteAddress: 'native',
         notificationType: notificationType,
+        soundTrigger: soundTrigger,
         threshold: threshold as int?,
         cooldownSeconds: cooldownSeconds as int?,
         webhookUrl: webhookUrl as String?,
@@ -1132,15 +1069,11 @@ class ControlServerController extends Notifier<ControlServerState> {
     String connectionId,
     ControlMessage message,
   ) async {
-    if (_useNativeServer) {
+    if (Platform.isAndroid) {
       // Native: send via platform channel (toWireJson includes 'type' field)
       final messageJson = jsonEncode(message.toWireJson());
       _log('Sending ${message.type.name} to native $connectionId');
-      if (Platform.isAndroid) {
-        await _androidServer?.sendTo(connectionId, messageJson);
-      } else if (Platform.isIOS) {
-        await _iOSServer?.sendTo(connectionId, messageJson);
-      }
+      await _androidServer?.sendTo(connectionId, messageJson);
     } else {
       // Dart: send via WebSocket connection
       final connection = _connections[connectionId];
@@ -1149,7 +1082,7 @@ class ControlServerController extends Notifier<ControlServerState> {
         return;
       }
       _log('Sending ${message.type.name} to $connectionId');
-      connection.send(message);
+      await connection.send(message);
     }
   }
 
@@ -1180,6 +1113,14 @@ class ControlServerController extends Notifier<ControlServerState> {
       // WebRTC signaling messages
       case StartStreamRequestMessage(:final sessionId, :final mediaType):
         _handleStreamRequest(connection.connectionId, sessionId, mediaType);
+      case CameraZoneMessage():
+        unawaited(_handleZone(connection.connectionId, message));
+      case JournalAudio(reply: false):
+        unawaited(_sendAudio(connection.connectionId, message));
+      case DetectionCommand():
+        unawaited(_handlePeople(connection.connectionId, message));
+      case JournalRequest():
+        unawaited(_sendJournal(connection.connectionId, message));
       case SwitchCameraMessage():
         ref.read(monitorStreamingProvider.notifier).switchCamera(connection.connectionId, message);
 
@@ -1194,6 +1135,10 @@ class ControlServerController extends Notifier<ControlServerState> {
 
       case GetMonitorSettingsMessage():
         unawaited(_sendMonitorSettingsToConnection(connection.connectionId));
+      case SetMicrophoneGain():
+        unawaited(_setMicrophoneGain(
+          connection.connectionId, connection.peerFingerprint, message,
+        ));
 
       case UpdateListenerSettingsMessage(
         :final threshold,
@@ -1247,12 +1192,42 @@ class ControlServerController extends Notifier<ControlServerState> {
     streaming.handleEndStream(sessionId: sessionId);
   }
 
-  /// Send current monitor settings to a specific connection.
-  Future<void> _sendMonitorSettingsToConnection(String connectionId) async {
-    final settingsAsync = ref.read(monitorSettingsProvider);
-    final settings = settingsAsync.asData?.value ?? MonitorSettings.defaults;
+  Future<void> _setMicrophoneGain(
+    String connectionId,
+    String peerFingerprint,
+    SetMicrophoneGain request,
+  ) async {
+    String? error;
+    if (!state.trustedFingerprints.contains(peerFingerprint)) {
+      error = 'not_trusted';
+    } else if (request.percent < 0 || request.percent > 200) {
+      error = 'invalid_gain';
+    } else {
+      try {
+        await ref
+            .read(monitorSettingsProvider.notifier)
+            .setAudioInputGain(request.percent);
+      } catch (e) {
+        _log('Microphone gain update failed: $e');
+        error = 'update_failed';
+      }
+    }
+    try {
+      await _sendToConnection(
+        connectionId,
+        MicrophoneGainResult(request.requestId, error: error),
+      );
+    } catch (e) {
+      _log('Could not acknowledge microphone gain: $e');
+    }
+  }
 
-    final message = MonitorSettingsMessage(
+  Future<MonitorSettingsMessage> _monitorSettingsMessage() async {
+    final settings = await ref.read(monitorSettingsProvider.future);
+    return MonitorSettingsMessage(
+      canSetMicrophoneGain: true,
+      supportsQuietThresholds: true,
+      canSetVideoResolution: Platform.isAndroid,
       threshold: settings.noise.threshold,
       minDurationMs: settings.noise.minDurationMs,
       cooldownSeconds: settings.noise.cooldownSeconds,
@@ -1260,13 +1235,10 @@ class ControlServerController extends Notifier<ControlServerState> {
       autoStreamType: settings.autoStreamType.name,
       autoStreamDurationSec: settings.autoStreamDurationSec,
     );
+  }
 
-    _log(
-      'Sending MONITOR_SETTINGS to $connectionId: '
-      'threshold=${settings.noise.threshold} '
-      'cooldown=${settings.noise.cooldownSeconds}',
-    );
-    await _sendToConnection(connectionId, message);
+  Future<void> _sendMonitorSettingsToConnection(String connectionId) async {
+    await _sendToConnection(connectionId, await _monitorSettingsMessage());
   }
 
   /// Broadcast updated monitor settings to all connected listeners.
@@ -1275,24 +1247,7 @@ class ControlServerController extends Notifier<ControlServerState> {
   Future<void> broadcastMonitorSettings() async {
     if (!state.isRunning) return;
 
-    final settingsAsync = ref.read(monitorSettingsProvider);
-    final settings = settingsAsync.asData?.value ?? MonitorSettings.defaults;
-
-    final message = MonitorSettingsMessage(
-      threshold: settings.noise.threshold,
-      minDurationMs: settings.noise.minDurationMs,
-      cooldownSeconds: settings.noise.cooldownSeconds,
-      audioInputGain: settings.audioInputGain,
-      autoStreamType: settings.autoStreamType.name,
-      autoStreamDurationSec: settings.autoStreamDurationSec,
-    );
-
-    _log(
-      'Broadcasting MONITOR_SETTINGS to all listeners: '
-      'threshold=${settings.noise.threshold} '
-      'cooldown=${settings.noise.cooldownSeconds}',
-    );
-    await broadcast(message);
+    await broadcast(await _monitorSettingsMessage());
   }
 
   /// Handle listener settings update from UPDATE_LISTENER_SETTINGS message.
@@ -1430,6 +1385,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     NotificationType? notificationType,
     String? fcmToken,
     String? webhookUrl,
+    SoundTrigger? soundTrigger,
     int? threshold,
     int? cooldownSeconds,
     AutoStreamType? autoStreamType,
@@ -1452,6 +1408,7 @@ class ControlServerController extends Notifier<ControlServerState> {
           notificationType: notificationType,
           fcmToken: fcmToken,
           webhookUrl: webhookUrl,
+          soundTrigger: soundTrigger,
           threshold: threshold,
           cooldownSeconds: cooldownSeconds,
           autoStreamType: autoStreamType,
@@ -1531,12 +1488,8 @@ class ControlServerController extends Notifier<ControlServerState> {
       'fingerprint=${shortFingerprint(peer.certFingerprint)}',
     );
 
-    if (_useNativeServer) {
-      if (Platform.isAndroid) {
-        await _androidServer?.addTrustedPeer(peer);
-      } else if (Platform.isIOS) {
-        await _iOSServer?.addTrustedPeer(peer);
-      }
+    if (Platform.isAndroid) {
+      await _androidServer?.addTrustedPeer(peer);
     } else {
       final srv = _server;
       if (srv == null) return;
@@ -1562,12 +1515,8 @@ class ControlServerController extends Notifier<ControlServerState> {
       'Removing trusted peer: fingerprint=${shortFingerprint(fingerprint)}',
     );
 
-    if (_useNativeServer) {
-      if (Platform.isAndroid) {
-        await _androidServer?.removeTrustedPeer(fingerprint);
-      } else if (Platform.isIOS) {
-        await _iOSServer?.removeTrustedPeer(fingerprint);
-      }
+    if (Platform.isAndroid) {
+      await _androidServer?.removeTrustedPeer(fingerprint);
     } else {
       final srv = _server;
       if (srv == null) return;
@@ -1592,16 +1541,12 @@ class ControlServerController extends Notifier<ControlServerState> {
 
   /// Broadcast a message to all connected clients.
   Future<void> broadcast(ControlMessage message) async {
-    if (_useNativeServer) {
+    if (Platform.isAndroid) {
       final count = _nativeConnections.length;
       _log('Broadcasting ${message.type.name} to $count native clients');
       // toWireJson includes 'type' field required for deserialization
       final messageJson = jsonEncode(message.toWireJson());
-      if (Platform.isAndroid) {
-        await _androidServer?.broadcast(messageJson);
-      } else if (Platform.isIOS) {
-        await _iOSServer?.broadcast(messageJson);
-      }
+      await _androidServer?.broadcast(messageJson);
     } else {
       _log(
         'Broadcasting ${message.type.name} to ${_connections.length} clients',
@@ -1618,14 +1563,10 @@ class ControlServerController extends Notifier<ControlServerState> {
 
   /// Send a message to a specific connection.
   Future<void> sendTo(String connectionId, ControlMessage message) async {
-    if (_useNativeServer) {
+    if (Platform.isAndroid) {
       // toWireJson includes 'type' field required for deserialization
       final messageJson = jsonEncode(message.toWireJson());
-      if (Platform.isAndroid) {
-        await _androidServer?.sendTo(connectionId, messageJson);
-      } else if (Platform.isIOS) {
-        await _iOSServer?.sendTo(connectionId, messageJson);
-      }
+      await _androidServer?.sendTo(connectionId, messageJson);
     } else {
       final conn = _connections[connectionId];
       if (conn == null) {
@@ -1636,17 +1577,603 @@ class ControlServerController extends Notifier<ControlServerState> {
     }
   }
 
+  final _people = PeopleRepository.shared;
+  bool _capturingFaceSample = false;
+  final _enrollmentCandidates = <String, ({String request, List<Map> faces, Timer expiry})>{};
+
+  Future<List<Map<String,dynamic>>> _captureCandidates(String connectionId, String request) async {
+    if (_capturingFaceSample) throw StateError('Another camera capture is in progress.');
+    _capturingFaceSample = true;
+    try {
+      _enrollmentCandidates.remove(connectionId)?.expiry.cancel();
+      final streams = ref.read(monitorStreamingProvider.notifier);
+      for (int attempt = 0; attempt < 3; attempt++) {
+        final frame = await streams.captureFaceSample(connectionId);
+        final faces = await _faces(frame, enrollment:true);
+        if (faces.isNotEmpty) {
+          final choices = faces.take(8).toList();
+          final expiry = Timer(const Duration(seconds:60), () => _enrollmentCandidates.remove(connectionId));
+          _enrollmentCandidates[connectionId] = (request:request, faces:choices, expiry:expiry);
+          return [
+            for (var i=0; i<choices.length; i++)
+              {'token':'$request/$i', 'image':base64Encode(choices[i]['crop'] as Uint8List)},
+          ];
+        }
+        if (attempt < 2) await Future<void>.delayed(const Duration(milliseconds:300));
+      }
+      throw StateError('No face detected. Face the selected camera, move closer, and capture again.');
+    } finally { _capturingFaceSample = false; }
+  }
+
+  Future<void> _handlePeople(
+    String connectionId,
+    DetectionCommand message,
+  ) async {
+    if (message.operation == 'monitorStatus') {
+      late DetectionCommand reply;
+      try {
+        if (!Platform.isAndroid && !Platform.isIOS) throw StateError('Requires a mobile monitor.');
+        final prefs = await SharedPreferences.getInstance();
+        final mode=message.fields['motion'];
+        final room=message.fields['room'];
+        if(mode is bool) {
+          await prefs.setBool('motionStandby',mode);
+          _motionStandby=mode;
+          _motion.clear();
+        }
+        if(room is String && room.length<=80) await prefs.setString('monitorRoom',room.trim());
+        final info=await const MethodChannel('cribcall/monitor_status').invokeMapMethod<String,dynamic>(message.fields['summary']==true?'summary':'snapshot');
+        reply=DetectionCommand(message.requestId,'result',{...?info,'motion':_motionStandby,'room':prefs.getString('monitorRoom')??''});
+      } catch(error){reply=DetectionCommand(message.requestId,'error',{'reason':error.toString()});}
+      await _sendToConnection(connectionId,reply);
+      return;
+    }
+    if (message.operation == 'faceOverlay') {
+      final boxes = <Map<String,dynamic>>[];
+      try {
+        final f = message.fields;
+        final frame = (Platform.isAndroid || Platform.isIOS) ? await ref.read(monitorStreamingProvider.notifier)
+            .overlayFrame(connectionId, f['sessionId'] as String, f['trackId'] as String) : null;
+        if (frame != null) {
+          final faces = await _faces(frame);
+          final labels = await _people.faceLabels([for (final face in faces) (face['vector'] as List).cast<double>()]);
+          for (var i=0; i<faces.length; i++) {
+            boxes.add({'bounds':faces[i]['bounds'], 'aspect':faces[i]['aspect'], 'name':labels[i]});
+          }
+        }
+      } catch (error) {
+        _log('Face overlay unavailable: $error');
+      }
+      await _sendToConnection(connectionId,DetectionCommand(message.requestId,'result',{'boxes':boxes}));
+      return;
+    }
+    if (message.operation == 'cameraResolution') {
+      late DetectionCommand reply;
+      try {
+        final fields = message.fields;
+        final result = await ref
+            .read(monitorStreamingProvider.notifier)
+            .cameraResolution(
+              connectionId,
+              fields['sessionId'] as String,
+              fields['trackId'] as String,
+              fields['cameraId'] as String?,
+              fields['mode'] as String?,
+            );
+        reply = DetectionCommand(message.requestId, 'result', result);
+      } catch (error) {
+        reply = DetectionCommand(message.requestId, 'error', {
+          'reason': error.toString(),
+        });
+      }
+      await _sendToConnection(connectionId, reply);
+      return;
+    }
+    if (message.operation == 'cameraLight') {
+      late DetectionCommand reply;
+      try {
+        final f = message.fields;
+        final result = await ref.read(monitorStreamingProvider.notifier).cameraLight(connectionId,
+          f['sessionId'] as String, f['trackId'] as String, f['level'] as int?);
+        reply = DetectionCommand(message.requestId,'result',result);
+      } catch (error) {
+        reply = DetectionCommand(message.requestId,'error',{'reason':error.toString()});
+      }
+      await _sendToConnection(connectionId,reply);
+      return;
+    }
+    if (message.operation == 'recordCamera') {
+      late DetectionCommand reply;
+      try {
+        final fields = message.fields;
+        final path = await ref.read(monitorStreamingProvider.notifier).recordCamera(
+          connectionId, fields['sessionId'] as String, fields['trackId'] as String, fields['start'] as bool);
+        reply = DetectionCommand(message.requestId,'result',{'path':path});
+      } catch (error) {
+        reply = DetectionCommand(message.requestId,'error',{'reason':error is StateError ? error.message : 'Could not save the camera recording.'});
+      }
+      await _sendToConnection(connectionId,reply);
+      return;
+    }
+    if (message.operation == 'profilePage' || message.operation == 'profileImport') {
+      late DetectionCommand reply;
+      try {
+        if(message.fields['format']!=1) throw const FormatException('Unsupported recognition format');
+        if(message.operation=='profileImport'){
+          final rows=(message.fields['rows'] as List).cast<Map<String,dynamic>>();
+          if(rows.length>8) throw const FormatException('Too many profiles');
+          await _people.importRecognition(rows);
+          reply=DetectionCommand(message.requestId,'result',{});
+        } else {
+          final snapshot=await RecognitionSnapshot.read(_people);
+          final same=message.fields['digest']==snapshot.digest;
+          reply=DetectionCommand(message.requestId,'result',{'digest':snapshot.digest,
+            'page':same ? [] : snapshot.page(message.fields['after'] as String?)});
+        }
+      } catch(error){reply=DetectionCommand(message.requestId,'error',{});}
+      await _sendToConnection(connectionId,reply);
+      return;
+    }
+    if (message.operation == 'captureFaces') {
+      late DetectionCommand reply;
+      try {
+        final choices = await _captureCandidates(connectionId,message.requestId);
+        reply = DetectionCommand(message.requestId,'result',{'choices':choices});
+      } catch (error) {
+        reply = DetectionCommand(message.requestId,'error',{'reason':error is StateError ? error.message : 'Could not capture the camera frame. Start watching one camera and try again.'});
+      }
+      await _sendToConnection(connectionId,reply);
+      return;
+    }
+    if (message.operation == 'sounds' || message.operation == 'setSounds') {
+      try {
+        if (message.operation == 'setSounds') {
+          await _zones.setSounds(
+            (message.fields['selected'] as List).cast<String>().toSet(),
+          );
+        }
+        final selected = await _zones.enabledSounds();
+        await _sendToConnection(
+          connectionId,
+          DetectionCommand(message.requestId, 'result', {
+            'selected': selected.toList(),
+          }),
+        );
+      } catch (error) {
+        await _sendToConnection(
+          connectionId,
+          DetectionCommand(message.requestId, 'error', {}),
+        );
+      }
+      return;
+    }
+    if (message.operation == 'preview') {
+      String? data;
+      final camera = message.fields['camera'];
+      if (camera == 'front' || camera == 'rear') {
+        final streams = ref.read(monitorStreamingProvider.notifier);
+        try {
+          final frame = await streams.journalFrame(camera as String);
+          if (frame != null && frame.length < 320000)
+            data = base64Encode(frame);
+        } catch (e) {
+          _log('Camera preview unavailable: $e');
+        } finally {
+          if (_activeZones.isEmpty) await streams.stopJournalCamera();
+        }
+      }
+      await _sendToConnection(
+        connectionId,
+        DetectionCommand(message.requestId, 'frameResult', {'data': data}),
+      );
+      return;
+    }
+    if (message.operation == 'frame') {
+      String? data;
+      try {
+        data = base64Encode(
+          await _journal.frame(
+            message.fields['id'] as String,
+            message.fields['index'] as int,
+          ),
+        );
+      } catch (error) {
+        _log('Journal frame unavailable: $error');
+      }
+      await _sendToConnection(
+        connectionId,
+        DetectionCommand(message.requestId, 'frameResult', {'data': data}),
+      );
+      return;
+    }
+    if (!{'list', 'enroll', 'rename', 'merge'}.contains(message.operation))
+      return;
+    late DetectionCommand reply;
+    try {
+      String? savedId;
+      if (message.operation == 'rename')
+        await _people.rename(
+          message.fields['personId'] as String,
+          message.fields['name'] as String,
+        );
+      if (message.operation == 'merge')
+        await _people.merge(
+          message.fields['personId'] as String,
+          message.fields['target'] as String,
+        );
+      if (message.operation == 'enroll') {
+        final f = message.fields;
+        final kind = f['kind'] as String;
+        final excerpt = f['audioId'] as String?;
+        final audio = kind == 'voice'
+            ? (excerpt == null
+                  ? ref.read(audioCaptureProvider.notifier).recentAudio
+                  : await _journal.audio(excerpt))
+            : null;
+        if (kind == 'voice' && (audio == null || audio.isEmpty))
+          throw StateError('No microphone audio available.');
+        if (kind != 'voice' && kind != 'face')
+          throw ArgumentError('Unknown sample type');
+        if (kind == 'face' && _capturingFaceSample)
+          throw StateError('Camera capture in progress.');
+        if (kind == 'face') _capturingFaceSample = true;
+        try {
+          final clipId = f['clipId'] as String?;
+          Map? chosen;
+          if (kind == 'face' && f['target'] != null) {
+            final pending = _enrollmentCandidates[connectionId];
+            final token = f['target'] as String;
+            final index = int.tryParse(token.split('/').last);
+            if (pending == null || index == null || index < 0 || index >= pending.faces.length || token != '${pending.request}/$index') {
+              throw StateError('The captured face expired. Capture it again.');
+            }
+            chosen = pending.faces[index];
+          }
+          var sample =
+              (chosen?['crop'] as Uint8List?) ?? audio ??
+              (clipId != null
+                  ? await _journal.frame(clipId, f['index'] as int)
+                  : await ref
+                        .read(monitorStreamingProvider.notifier)
+                        .captureFaceSample(connectionId));
+          if (excerpt != null && audio != null) {
+            final start = (f['start'] as num).toDouble();
+            final end = (f['end'] as num).toDouble();
+            if (!(start >= 0 && start < end && end <= 1))
+              throw ArgumentError('Invalid audio segment');
+            final samples = audio.length ~/ 2;
+            sample = audio.sublist(
+              2 * (start * samples).floor(),
+              2 * (end * samples).ceil(),
+            );
+          }
+          List<double>? vector;
+          if (Platform.isAndroid || Platform.isIOS) {
+            if (chosen != null) {
+              vector = (chosen['vector'] as List).cast<double>();
+            } else if (kind == 'face') {
+              final faces = await _faces(sample, enrollment:true);
+              final x = (f['x'] as num?)?.toDouble();
+              final y = (f['y'] as num?)?.toDouble();
+              if (x != null && y != null) {
+                double distance(Map face) =>
+                    (Offset(x, y) -
+                            Offset(face['x'] as double, face['y'] as double))
+                        .distance;
+                faces.sort((a, b) => distance(a).compareTo(distance(b)));
+                if (faces.isEmpty || distance(faces.first) > .15)
+                  throw StateError('No face at the selected position');
+              } else if (faces.length != 1) {
+                throw StateError(faces.isEmpty ? 'No face detected. Move closer to the camera and try again.' : 'More than one face detected. Select a face to enroll.');
+              }
+              sample = faces.first['crop'] as Uint8List;
+              vector = (faces.first['vector'] as List).cast<double>();
+            } else {
+              vector = await _voice(sample);
+            }
+          }
+          savedId = await _people.enroll(
+            vector: vector,
+            name: f['name'] as String,
+            personId: f['personId'] as String?,
+            kind: kind,
+            data: sample,
+          );
+          if (chosen != null) _enrollmentCandidates.remove(connectionId)?.expiry.cancel();
+          if (f['eventId'] != null) {
+            final saved = (await _people.profiles()).firstWhere(
+              (p) => p['id'] == savedId,
+            );
+            await _journal.correct(
+              f['eventId'] as String,
+              kind,
+              savedId,
+              saved['name'] as String,
+              x: (f['x'] as num?)?.toDouble(),
+              y: (f['y'] as num?)?.toDouble(),
+            );
+          }
+        } finally {
+          if (kind == 'face') _capturingFaceSample = false;
+        }
+      }
+      reply = DetectionCommand(message.requestId, 'result', {
+        'profiles': await _people.profiles(),
+        'savedId': savedId,
+      });
+    } catch (error) {
+      _log('Profile request failed: $error');
+      reply = DetectionCommand(message.requestId, 'error', {if (error is StateError) 'reason':error.message});
+    }
+    await _sendToConnection(connectionId, reply);
+  }
+
+  final _zones = DetectionZones();
+  final _recentFrames = <String, List<JournalFrame>>{};
+  final _faceCooldown = <String, int>{};
+  final _targetPeople = <String, String?>{};
+  final _activeZones = <String, Rect?>{};
+  Timer? _visualTimer;
+  Future<void>? _visualWork;
+  int _frameCounter = 0;
+  bool _motionStandby = false;
+  int _lastMotionSample = 0;
+  final _motion = <String, SceneMotion>{};
+  final _motionEvent = <String,int>{};
+
+  void _startVisualJournal() {
+    _visualTimer?.cancel();
+    _visualWork = _restoreZones().whenComplete(() => _visualWork = null);
+    _visualTimer = Timer.periodic(const Duration(milliseconds: 350), (_) {
+      if (_visualWork != null || _activeZones.isEmpty) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (_motionStandby && now - _lastMotionSample < 1000) return;
+      _lastMotionSample = now;
+      _visualWork = _sampleCamera()
+          .catchError((Object e) {
+            _log('Visual journal: $e');
+          })
+          .whenComplete(() => _visualWork = null);
+    });
+  }
+
+  Future<void> _restoreZones() async {
+    _motionStandby=(await SharedPreferences.getInstance()).getBool('motionStandby')??false;
+    for (final camera in ['front', 'rear']) {
+      final rule = await _zones.rule(camera);
+      if (rule.enabled) {
+        _activeZones[camera] = rule.rect;
+        _targetPeople[camera] = rule.personId;
+      } else {
+        _activeZones.remove(camera);
+        _targetPeople.remove(camera);
+      }
+    }
+  }
+
+  List<JournalFrame> _frames(String camera, int now) =>
+      (_recentFrames[camera] ?? [])
+          .where((f) => now - f.timestamp <= 3000 && f.timestamp <= now)
+          .toList();
+
+  Future<void> _sampleCamera() async {
+    final cameras = _activeZones.keys.toList();
+    final camera = cameras[(_frameCounter++ ~/ 10) % cameras.length];
+    final frame = await ref
+        .read(monitorStreamingProvider.notifier)
+        .journalFrame(camera,lowPower:_motionStandby);
+    if (frame == null ||
+        _visualTimer == null ||
+        !_activeZones.containsKey(camera))
+      return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final frames = _recentFrames.putIfAbsent(camera, () => []);
+    frames.removeWhere((f) => now - f.timestamp > 3000);
+    if (frame.length > 320000) return;
+    frames.add((timestamp: now, jpeg: frame));
+    if (_motionStandby) {
+      final detector = _motion.putIfAbsent(camera,SceneMotion.new);
+      if (!await detector.sample(frame,_activeZones[camera]) || _visualTimer==null || _motion[camera]!=detector) return;
+      if(now-(_motionEvent[camera]??0)>=10000) {
+        _motionEvent[camera]=now;
+        await _journal.recordNoise(now,0,kind:'motion',camera:camera,frames:_frames(camera,now),
+          classify:() async => {'label':'Motion detected'});
+        await broadcast(NoiseEventMessage(deviceId:state.deviceId??'',timestamp:now,peakLevel:0,label:'Motion detected'));
+      }
+    }
+    if ((!_motionStandby && _frameCounter.isOdd) || now - (_faceCooldown[camera] ?? 0) < 5000)
+      return;
+    final zone = _activeZones[camera];
+    final faces = await _faces(frame);
+    final people = <Map<String, dynamic>>[];
+    for (final face in faces) {
+      if (zone != null &&
+          !zone.contains(Offset(face['x'] as double, face['y'] as double)))
+        continue;
+      final person = await _people.identify(
+        'face',
+        (face['vector'] as List).cast<double>(),
+        face['crop'] as Uint8List,
+        camera: camera,
+        frameTime: now,
+      );
+      final target = _targetPeople[camera];
+      if (target != null && target != person['personId'] &&
+          await _people.resolvePersonId(target) != person['personId']) {
+        continue;
+      }
+      people.add({...person, 'x': face['x'], 'y': face['y']});
+    }
+    if (people.isEmpty || _visualTimer == null) return;
+    _faceCooldown[camera] = now;
+    await _journal.recordNoise(
+      now,
+      0,
+      kind: 'face',
+      camera: camera,
+      frames: _frames(camera, now),
+      audio: ref.read(audioCaptureProvider.notifier).recentAudio,
+      classify: () async => {
+        'label': 'Face detected',
+        'faces': people,
+        'name': people.map((p) => p['name']).join(', '),
+      },
+    );
+    await broadcast(
+      NoiseEventMessage(
+        deviceId: state.deviceId ?? '',
+        timestamp: now,
+        peakLevel: 0,
+        label: 'Face detected · ${people.map((p) => p['name']).join(', ')}',
+      ),
+    );
+  }
+
+  Future<void> _handleZone(
+    String connectionId,
+    CameraZoneMessage message,
+  ) async {
+    if (!{'get', 'set', 'disable'}.contains(message.operation)) return;
+    late CameraZoneMessage reply;
+    try {
+      if (message.operation == 'set') {
+        await _zones.set(
+          message.camera,
+          decodeZone(message.edges),
+          personId: message.personId,
+        );
+        _targetPeople[message.camera] = message.personId;
+        _activeZones[message.camera] = decodeZone(message.edges);
+      } else if (message.operation == 'disable') {
+        await _zones.disable(message.camera);
+        _activeZones.remove(message.camera);
+        _motion.remove(message.camera);
+        _recentFrames.remove(message.camera);
+        if (_activeZones.isEmpty) {
+          await _visualWork;
+          await ref.read(monitorStreamingProvider.notifier).stopJournalCamera();
+        }
+      }
+      final rule = await _zones.rule(message.camera);
+      reply = CameraZoneMessage(
+        message.requestId,
+        message.camera,
+        'result',
+        encodeZone(rule.rect),
+        personId: rule.personId == null ? null : await _people.resolvePersonId(rule.personId!),
+        enabled: rule.enabled,
+      );
+    } catch (error) {
+      _log('Camera zone request failed: $error');
+      reply = CameraZoneMessage(
+        message.requestId,
+        message.camera,
+        'error',
+        null,
+      );
+    }
+    await _sendToConnection(connectionId, reply);
+  }
+
+  final _journal = DetectionJournal();
+
+  static const _classifier = MethodChannel('cribcall/sound_classifier');
+  Future<List<double>> _voice(Uint8List audio) async =>
+      (await _classifier.invokeListMethod<double>('voice', audio))!;
+  Future<List<Map>> _faces(Uint8List jpeg, {bool enrollment=false}) async =>
+      (await _classifier.invokeListMethod<Map>(enrollment ? 'enrollmentFaces' : 'faces', jpeg))!;
+
+  Future<Map<String, dynamic>> _classifySound(Uint8List audio) async {
+    try {
+      final label = await _classifier.invokeMethod<String>('classify', audio);
+      if (label == 'Speech' && audio.length >= 16000) {
+        final person = await _people.identify(
+          'voice',
+          await _voice(audio),
+          audio,
+        );
+        return {'label': label, ...person};
+      }
+      return {if (label != null) 'label': label};
+    } catch (error) {
+      _log('Sound classification unavailable: $error');
+      return {};
+    }
+  }
+
+  Future<void> _sendAudio(String connectionId, JournalAudio request) async {
+    String? pcm;
+    try {
+      pcm = base64Encode(await _journal.audio(request.audioId));
+    } catch (error) {
+      _log('Journal excerpt unavailable: $error');
+    }
+    await _sendToConnection(
+      connectionId,
+      JournalAudio(request.requestId, request.audioId, reply: true, pcm: pcm),
+    );
+  }
+
+  Future<void> _sendJournal(String connectionId, JournalRequest request) async {
+    List<Map<String, dynamic>>? entries;
+    try {
+      final all = await _journal.recent();
+      final index = request.after == null
+          ? -1
+          : all.indexWhere((e) => e['id'] == request.after);
+      entries = request.after != null && index < 0
+          ? []
+          : all.skip(index + 1).take(30).toList();
+      await _people.resolveJournalPeople(entries);
+    } catch (error) {
+      _log('Journal read failed: $error');
+    }
+    await _sendToConnection(
+      connectionId,
+      JournalResult(request.requestId, entries),
+    );
+  }
+
   /// Broadcast a noise event to eligible listeners via WebSocket AND FCM.
   /// Filters per subscription based on threshold and cooldown preferences.
   Future<void> broadcastNoiseEvent({
     required int timestampMs,
     required int peakLevel,
+    bool Function(int?, SoundTrigger?)? matchesThreshold,
   }) async {
+    final excerpt = ref.read(audioCaptureProvider.notifier).recentAudio;
+    final camera = _recentFrames.keys
+        .where((k) => _frames(k, timestampMs).isNotEmpty)
+        .firstOrNull;
+    final classification = (Platform.isAndroid || Platform.isIOS) && excerpt != null
+        ? _classifySound(excerpt)
+        : Future.value(<String, dynamic>{});
+    final bufferedFrames = camera == null
+        ? <JournalFrame>[]
+        : _frames(camera, timestampMs);
+    final detection = await classification;
+    final sounds = await _zones.enabledSounds();
+    if (!sounds.contains(detection['label'] ?? 'Other sounds')) return;
+    unawaited(
+      _journal
+          .recordNoise(
+            timestampMs,
+            peakLevel,
+            camera: camera,
+            frames: bufferedFrames,
+            audio: excerpt,
+            classify: () async => detection,
+          )
+          .catchError((Object error) {
+            _log('Journal write failed: $error');
+          }),
+    );
     final deviceId = state.deviceId ?? '';
     final message = NoiseEventMessage(
       deviceId: deviceId,
       timestamp: timestampMs,
       peakLevel: peakLevel,
+      label: detection['label'] as String?,
     );
 
     // Get active subscriptions with their preferences
@@ -1658,7 +2185,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     final eligibleSubs = <NoiseSubscription>[];
     for (final sub in activeSubs) {
       // Check threshold
-      if (peakLevel < sub.effectiveThreshold) {
+      if (!(matchesThreshold?.call(sub.threshold, sub.soundTrigger) ?? (peakLevel >= sub.effectiveThreshold))) {
         continue;
       }
 
@@ -1699,18 +2226,14 @@ class ControlServerController extends Notifier<ControlServerState> {
         .map((s) => s.certFingerprint)
         .toSet();
 
-    if (_useNativeServer) {
+    if (Platform.isAndroid) {
       // Native: send to eligible connections via platform channel
       // toWireJson includes 'type' field required for deserialization
       final messageJson = jsonEncode(message.toWireJson());
       for (final entry in _nativeConnections.entries) {
         if (eligibleFingerprints.contains(entry.value)) {
           try {
-            if (Platform.isAndroid) {
-              await _androidServer?.sendTo(entry.key, messageJson);
-            } else if (Platform.isIOS) {
-              await _iOSServer?.sendTo(entry.key, messageJson);
-            }
+            await _androidServer?.sendTo(entry.key, messageJson);
           } catch (e) {
             _log('Failed to send to native ${entry.key}: $e');
           }
@@ -1748,7 +2271,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     required List<NoiseSubscription> eligibleSubs,
   }) async {
     // Filter out subscriptions that have active WebSocket connections
-    final connectedFingerprints = _useNativeServer
+    final connectedFingerprints = Platform.isAndroid
         ? _nativeConnections.values.toSet()
         : _connections.values.map((c) => c.peerFingerprint).toSet();
     final subsWithoutWebSocket = eligibleSubs
@@ -1927,6 +2450,10 @@ class ControlServerController extends Notifier<ControlServerState> {
 
   Future<void> stop() async {
     final streams = ref.read(monitorStreamingProvider.notifier);
+    _visualTimer?.cancel();
+    _visualTimer = null;
+    await _visualWork;
+    await streams.stopJournalCamera();
     for (final id in {..._nativeConnections.keys, ..._connections.keys}) {
       await streams.endSessionsForConnection(id);
     }
@@ -1934,13 +2461,20 @@ class ControlServerController extends Notifier<ControlServerState> {
   }
 
   Future<void> _shutdown() async {
+    _visualTimer?.cancel();
+    _visualTimer = null;
+    _recentFrames.clear();
+    _motion.clear();
+    _motionEvent.clear();
+    _faceCooldown.clear();
+    for (final pending in _enrollmentCandidates.values) {pending.expiry.cancel();}
+    _enrollmentCandidates.clear();
+    await _visualWork;
     _log('Stopping control server');
     _eventSub?.cancel();
     _eventSub = null;
     _androidEventSub?.cancel();
     _androidEventSub = null;
-    _iOSEventSub?.cancel();
-    _iOSEventSub = null;
     _connections.clear();
     _nativeConnections.clear();
     _fcmSender?.dispose();
@@ -1960,13 +2494,7 @@ class ControlServerController extends Notifier<ControlServerState> {
     } catch (_) {}
     _androidServer = null;
 
-    try {
-      await _iOSServer?.stop();
-      _iOSServer?.dispose();
-    } catch (_) {}
-    _iOSServer = null;
-
-    if (state.status != ControlServerStatus.stopped) {
+    if (ref.mounted && state.status != ControlServerStatus.stopped) {
       state = const ControlServerState.stopped();
     }
   }

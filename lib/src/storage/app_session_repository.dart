@@ -29,7 +29,7 @@ String _fallbackDeviceLabel(bool isAndroid) {
   return isAndroid ? 'Android device' : 'Device';
 }
 
-Future<String?> _androidDeviceName() async {
+Future<String?> _mobileDeviceName() async {
   try {
     final name = await _deviceInfoChannel.invokeMethod<String>('getDeviceName');
     if (name == null) return null;
@@ -55,16 +55,16 @@ Future<String> resolveDefaultDeviceName({
     return host;
   }
 
-  if (!isAndroid) {
+  if (!isAndroid && !Platform.isIOS) {
     return host.isNotEmpty ? host : _fallbackDeviceLabel(false);
   }
 
-  final androidName = await (androidResolver ?? _androidDeviceName)();
+  final androidName = await (androidResolver ?? _mobileDeviceName)();
   if (androidName != null) {
     return androidName;
   }
 
-  return _fallbackDeviceLabel(true);
+  return Platform.isIOS ? 'iPhone' : _fallbackDeviceLabel(true);
 }
 
 /// Returns the device hostname, used as the default device name.
@@ -152,7 +152,7 @@ class AppSessionState {
     final resolvedDeviceName =
         deviceName == null ||
             deviceName.trim().isEmpty ||
-            (isAndroid && _looksLikeLocalhost(deviceName))
+            ((isAndroid || Platform.isIOS) && _looksLikeLocalhost(deviceName))
         ? (defaultDeviceName ?? getDeviceHostname())
         : deviceName;
     return AppSessionState(

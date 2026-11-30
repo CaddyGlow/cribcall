@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -38,7 +39,12 @@ class PairingClient {
   PairingClient();
 
   HttpClient? _client;
+  bool _closed = false;
   String? _lastSeenFingerprint;
+  String? _connectedHost;
+
+  /// Address reached by the initial pairing request, also used for confirmation.
+  String? get connectedHost => _connectedHost;
 
   /// The fingerprint of the server certificate from the last request.
   String? get lastSeenFingerprint => _lastSeenFingerprint;
@@ -52,6 +58,7 @@ class PairingClient {
   /// - expiresAt: when the session expires
   Future<PairInitResult> initPairing({
     required String host,
+    Iterable<String> alternateHosts = const [],
     required int port,
     required String expectedFingerprint,
     required DeviceIdentity listenerIdentity,
@@ -64,19 +71,16 @@ class PairingClient {
       'allowUnpinned=$allowUnpinned',
     );
 
-    final client = await _httpClient(
-      expectedFingerprint,
-      listenerIdentity,
-      allowUnpinned: allowUnpinned,
-    );
-    _client = client;
-
-    final uri = Uri(
-      scheme: 'https',
+    final request = await _openPairingRequest(
       host: host,
+      alternateHosts: alternateHosts,
       port: port,
       path: '/pair/init',
+      expectedFingerprint: expectedFingerprint,
+      identity: listenerIdentity,
+      allowUnpinned: allowUnpinned,
     );
+    final uri = request.uri;
 
     final requestBody = PairInitRequest(
       deviceId: listenerIdentity.deviceId,
@@ -87,7 +91,6 @@ class PairingClient {
     );
 
     _log('POST $uri');
-    final request = await client.postUrl(uri);
     request.headers.contentType = ContentType.json;
     request.write(requestBody.toJsonString());
     final response = await request.close();
@@ -260,6 +263,7 @@ class PairingClient {
   /// If the token is valid, pairing completes immediately.
   Future<PairTokenResponse> pairWithToken({
     required String host,
+    Iterable<String> alternateHosts = const [],
     required int port,
     required String expectedFingerprint,
     required String pairingToken,
@@ -271,18 +275,15 @@ class PairingClient {
       'expectedFp=${_shortFingerprint(expectedFingerprint)}',
     );
 
-    final client = await _httpClient(
-      expectedFingerprint,
-      listenerIdentity,
-    );
-    _client = client;
-
-    final uri = Uri(
-      scheme: 'https',
+    final request = await _openPairingRequest(
       host: host,
+      alternateHosts: alternateHosts,
       port: port,
       path: '/pair/token',
+      expectedFingerprint: expectedFingerprint,
+      identity: listenerIdentity,
     );
+    final uri = request.uri;
 
     final requestBody = PairTokenRequest(
       pairingToken: pairingToken,
@@ -293,7 +294,6 @@ class PairingClient {
     );
 
     _log('POST $uri');
-    final request = await client.postUrl(uri);
     request.headers.contentType = ContentType.json;
     request.write(requestBody.toJsonString());
     final response = await request.close();
@@ -327,6 +327,47 @@ class PairingClient {
     return result;
   }
 
+  /// Try each address during connection setup. Send a one-time token or start
+  /// a comparison session only once, over the selected TLS connection.
+  Future<HttpClientRequest> _openPairingRequest({
+    required String host,
+    required Iterable<String> alternateHosts,
+    required int port,
+    required String path,
+    required String expectedFingerprint,
+    required DeviceIdentity identity,
+    bool allowUnpinned = false,
+  }) async {
+    final hosts = {host, ...alternateHosts}.where((h) => h.isNotEmpty).toList();
+    _connectedHost = null;
+    for (final address in hosts) {
+      final uri = Uri(scheme: 'https', host: address, port: port, path: path);
+      final client = await _httpClient(
+        expectedFingerprint,
+        identity,
+        allowUnpinned: allowUnpinned,
+      );
+      _client = client;
+      try {
+        const timeout = Duration(seconds: 4);
+        client.connectionTimeout = timeout;
+        final request = await client.postUrl(uri).timeout(timeout);
+        request.followRedirects = false;
+        _connectedHost = address;
+        return request;
+      } on Exception catch (error) {
+        client.close(force: true);
+        if (_closed ||
+            address == hosts.last ||
+            (error is! IOException && error is! TimeoutException)) {
+          rethrow;
+        }
+        _log('Could not connect to $address:$port. Trying the next address.');
+      }
+    }
+    throw const FormatException('No address in pairing details');
+  }
+
   /// Confirms pairing by calling POST /pair/confirm with polling support.
   ///
   /// This should be called after the user has verified that the comparison
@@ -349,6 +390,7 @@ class PairingClient {
     final deadline = DateTime.now().add(Duration(milliseconds: timeoutMs));
 
     while (DateTime.now().isBefore(deadline)) {
+      if (_closed) return PairConfirmResponse.rejected('Pairing cancelled');
       final response = await confirmPairing(
         host: host,
         port: port,
@@ -359,6 +401,7 @@ class PairingClient {
         allowUnpinned: allowUnpinned,
       );
 
+      if (_closed) return PairConfirmResponse.rejected('Pairing cancelled');
       if (response.status != PairConfirmStatus.pending) {
         return response;
       }
@@ -373,7 +416,8 @@ class PairingClient {
 
   /// Closes the HTTP client.
   void close() {
-    _client?.close();
+    _closed = true;
+    _client?.close(force: true);
     _client = null;
     _log('Pairing client closed');
   }
@@ -384,6 +428,7 @@ class PairingClient {
     bool allowUnpinned = false,
   }) async {
     final context = await _buildSecurityContext(identity);
+    if (_closed) throw StateError('Pairing cancelled');
     final client = HttpClient(context: context);
 
     client.badCertificateCallback = (cert, host, port) {

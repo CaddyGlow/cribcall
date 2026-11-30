@@ -34,8 +34,7 @@ final audioInputDevicesProvider =
     FutureProvider.autoDispose<List<AudioInputDevice>>((ref) async {
       if (Platform.isLinux) {
         return _listLinuxAudioDevices();
-      } else if (Platform.isAndroid) {
-        // Android device enumeration would use platform channel
+      } else if (Platform.isAndroid || Platform.isIOS) {
         return [
           const AudioInputDevice(
             id: kDefaultAudioInputId,

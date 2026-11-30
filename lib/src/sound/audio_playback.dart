@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -20,13 +19,13 @@ abstract class AudioPlaybackService {
   /// Set playback volume multiplier (0.0 - 2.0).
   Future<void> setVolume(double volume);
 
-  /// Write raw PCM audio data (16-bit signed little-endian mono 16kHz).
+  /// Write raw PCM audio data (16-bit signed little-endian stereo 16kHz).
   Future<void> write(Uint8List data);
 
   /// Factory to create platform-appropriate implementation.
-  factory AudioPlaybackService() {
-    if (!kIsWeb && Platform.isAndroid) {
-      return AndroidAudioPlaybackService();
+  factory AudioPlaybackService({String? outputId}) {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) {
+      return MethodChannelAudioPlaybackService(outputId: outputId);
     }
     if (!kIsWeb && Platform.isLinux) {
       return LinuxAudioPlaybackService();
@@ -36,13 +35,19 @@ abstract class AudioPlaybackService {
   }
 }
 
-/// Android audio playback using platform channel to AudioTrack.
-class AndroidAudioPlaybackService implements AudioPlaybackService {
-  AndroidAudioPlaybackService({
+typedef AndroidAudioPlaybackService = MethodChannelAudioPlaybackService;
+
+/// Mobile playback through AudioTrack on Android and AVAudioEngine on iOS.
+class MethodChannelAudioPlaybackService implements AudioPlaybackService {
+  MethodChannelAudioPlaybackService({
     MethodChannel? methodChannel,
+    this.outputId,
   }) : _method = methodChannel ?? const MethodChannel('cribcall/audio_playback');
 
   final MethodChannel _method;
+  final String? outputId;
+  Map<String, Object>? get _output =>
+      outputId == null ? null : {'outputId': outputId!};
   bool _isRunning = false;
   double _volume = 1.0;
 
@@ -54,7 +59,7 @@ class AndroidAudioPlaybackService implements AudioPlaybackService {
     if (_isRunning) return true;
 
     try {
-      final result = await _method.invokeMethod<bool>('start');
+      final result = await _method.invokeMethod<bool>('start', _output);
       _isRunning = result == true;
       debugPrint('[audio_playback] Audio playback started: $_isRunning');
       if (_isRunning) {
@@ -72,7 +77,7 @@ class AndroidAudioPlaybackService implements AudioPlaybackService {
     if (!_isRunning) return;
 
     try {
-      await _method.invokeMethod<void>('stop');
+      await _method.invokeMethod<void>('stop', _output);
       _isRunning = false;
       debugPrint('[audio_playback] Audio playback stopped');
     } catch (e) {
@@ -91,7 +96,7 @@ class AndroidAudioPlaybackService implements AudioPlaybackService {
     if (!_isRunning) return;
 
     try {
-      await _method.invokeMethod<void>('write', {'data': data});
+      await _method.invokeMethod<void>('write', {...?_output, 'data': data});
     } catch (e) {
       // Don't log every write error to avoid spam
     }
@@ -100,7 +105,7 @@ class AndroidAudioPlaybackService implements AudioPlaybackService {
   Future<void> _applyVolume() async {
     if (!_isRunning) return;
     try {
-      await _method.invokeMethod<void>('setVolume', {'volume': _volume});
+      await _method.invokeMethod<void>('setVolume', {...?_output, 'volume': _volume});
     } catch (e) {
       debugPrint('[audio_playback] Failed to set volume: $e');
     }
@@ -108,7 +113,7 @@ class AndroidAudioPlaybackService implements AudioPlaybackService {
 }
 
 /// Linux audio playback using PipeWire (pw-play) or PulseAudio (paplay) subprocess.
-/// Streams signed 16-bit little-endian mono PCM at 16kHz.
+/// Streams signed 16-bit little-endian stereo PCM at 16kHz.
 class LinuxAudioPlaybackService implements AudioPlaybackService {
   Process? _process;
   IOSink? _stdin;
@@ -129,14 +134,14 @@ class LinuxAudioPlaybackService implements AudioPlaybackService {
         'pw-play',
         '--raw',
         '--rate=16000',
-        '--channels=1',
+        '--channels=2',
         '--format=s16',
         '/dev/stdin',
       ],
       [
         'paplay',
         '--rate=16000',
-        '--channels=1',
+        '--channels=2',
         '--format=s16le',
         '--raw',
       ],

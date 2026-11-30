@@ -1,0 +1,4 @@
+French speech recognition uses the Vosk small French model 0.22 from Alpha Cephei.
+https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip
+
+The model is distributed under the Apache License, Version 2.0 (see LICENSE).

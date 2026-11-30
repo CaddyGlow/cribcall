@@ -1,3 +1,4 @@
+import 'sound_trigger.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -18,6 +19,7 @@ class NoiseSubscription {
     this.notificationType,
     this.webhookUrl,
     this.threshold,
+    this.soundTrigger,
     this.cooldownSeconds,
     this.autoStreamType,
     this.autoStreamDurationSec,
@@ -42,6 +44,7 @@ class NoiseSubscription {
 
   /// Listener's noise threshold preference (0-100). Null means use monitor default.
   final int? threshold;
+  final SoundTrigger? soundTrigger;
 
   /// Listener's cooldown preference in seconds. Null means use monitor default.
   final int? cooldownSeconds;
@@ -65,8 +68,7 @@ class NoiseSubscription {
 
   /// Whether this subscription can only receive events over WebSocket.
   /// WebSocket-only tokens without webhook URLs cannot receive push.
-  bool get isWebsocketOnly =>
-      isWebsocketOnlyNoiseToken(fcmToken) && !isWebhook;
+  bool get isWebsocketOnly => isWebsocketOnlyNoiseToken(fcmToken) && !isWebhook;
 
   /// Get effective threshold, with fallback to monitor default.
   int get effectiveThreshold =>
@@ -108,6 +110,7 @@ class NoiseSubscription {
       notificationType: notificationType ?? this.notificationType,
       webhookUrl: webhookUrl ?? this.webhookUrl,
       threshold: threshold ?? this.threshold,
+      soundTrigger: threshold == null ? soundTrigger : null,
       cooldownSeconds: cooldownSeconds ?? this.cooldownSeconds,
       autoStreamType: autoStreamType ?? this.autoStreamType,
       autoStreamDurationSec:
@@ -129,6 +132,7 @@ class NoiseSubscription {
     'subscriptionId': subscriptionId,
     if (notificationType != null) 'notificationType': notificationType!.name,
     if (webhookUrl != null) 'webhookUrl': webhookUrl,
+    if (soundTrigger != null) 'soundTrigger': soundTrigger!.toJson(),
     if (threshold != null) 'threshold': threshold,
     if (cooldownSeconds != null) 'cooldownSeconds': cooldownSeconds,
     if (autoStreamType != null) 'autoStreamType': autoStreamType!.name,
@@ -152,6 +156,7 @@ class NoiseSubscription {
           ? NotificationType.values.byName(notificationTypeName)
           : null,
       webhookUrl: json['webhookUrl'] as String?,
+      soundTrigger: SoundTrigger.tryParse(json['soundTrigger']),
       threshold: json['threshold'] as int?,
       cooldownSeconds: json['cooldownSeconds'] as int?,
       autoStreamType: autoStreamTypeName != null

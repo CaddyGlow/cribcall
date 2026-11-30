@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,9 +54,13 @@ class RoleSelectionPage extends ConsumerWidget {
     final currentRole =
         selectedIndex == 0 ? DeviceRole.monitor : DeviceRole.listener;
 
-    return Scaffold(
+    final viewer = currentRole == DeviceRole.listener;
+    final palette = ColorScheme.fromSeed(seedColor:const Color(0xff81d8b2),brightness:Brightness.dark,
+        surface:const Color(0xff182024), primary:const Color(0xff81d8b2));
+    final page = Scaffold(
+      backgroundColor: viewer ? const Color(0xff101417) : null,
       appBar: AppBar(
-        title: const Text('CribCall'),
+        title: Text(viewer ? 'Cameras' : 'CribCall'),
         actions: [
           // Settings button
           IconButton(
@@ -78,7 +83,7 @@ class RoleSelectionPage extends ConsumerWidget {
                 },
               ),
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: defaultTargetPlatform == TargetPlatform.macOS ? null : NavigationBar(
         selectedIndex: selectedIndex,
         onDestinationSelected: onTabSelected,
         destinations: const [
@@ -88,13 +93,15 @@ class RoleSelectionPage extends ConsumerWidget {
             label: 'Monitor',
           ),
           NavigationDestination(
-            icon: Icon(Icons.hearing_outlined),
-            selectedIcon: Icon(Icons.hearing),
+            icon: Icon(Icons.grid_view_outlined),
+            selectedIcon: Icon(Icons.grid_view),
             label: 'Viewer',
           ),
         ],
       ),
     );
+    return viewer ? Theme(data:ThemeData(colorScheme:palette,useMaterial3:true,
+      scaffoldBackgroundColor:const Color(0xff101417)),child:page) : page;
   }
 }
 

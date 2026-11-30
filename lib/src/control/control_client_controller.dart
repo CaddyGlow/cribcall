@@ -4,8 +4,14 @@
 /// and coordinates WebRTC streaming.
 library;
 
+import '../domain/sound_trigger.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui';
+
+import '../storage/detection_zones.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
@@ -40,6 +46,7 @@ class ControlClientState {
     this.connectionId,
     this.peerFingerprint,
     this.error,
+    this.monitorSettings,
   });
 
   const ControlClientState.idle() : this._(status: ControlClientStatus.idle);
@@ -60,11 +67,13 @@ class ControlClientState {
     required String monitorName,
     required String connectionId,
     required String peerFingerprint,
+    MonitorSettingsMessage? monitorSettings,
   }) : this._(
          status: ControlClientStatus.connected,
          remoteDeviceId: remoteDeviceId,
          monitorName: monitorName,
          connectionId: connectionId,
+         monitorSettings: monitorSettings,
          peerFingerprint: peerFingerprint,
        );
 
@@ -85,6 +94,7 @@ class ControlClientState {
   final String? connectionId;
   final String? peerFingerprint;
   final String? error;
+  final MonitorSettingsMessage? monitorSettings;
 }
 
 // -----------------------------------------------------------------------------
@@ -93,6 +103,252 @@ class ControlClientState {
 
 class ControlClientController extends Notifier<ControlClientState> {
   client.ControlClient? _client;
+
+  Future<void> setMicrophoneGain(String monitorId, int percent) async {
+    if (_disposed ||
+        state.status != ControlClientStatus.connected ||
+        state.remoteDeviceId != monitorId ||
+        state.monitorSettings?.canSetMicrophoneGain != true) {
+      throw StateError('Microphone gain is unavailable for this monitor');
+    }
+    RangeError.checkValueInInterval(percent, 0, 200, 'percent');
+    final request = SetMicrophoneGain(_uuid.v4(), percent);
+    final reply = await _request<MicrophoneGainResult>(
+      request,
+      (message) => message.requestId == request.requestId,
+    );
+    if (reply.error != null) throw StateError('Monitor rejected the gain update');
+  }
+  Future<T> _request<T extends ControlMessage>(
+    ControlMessage request,
+    bool Function(T) matches,
+  ) async {
+    final connection = _connection;
+    if (connection == null) throw StateError('Monitor disconnected');
+    final result = Completer<T>();
+    final sub = connection.messages.listen(
+      (message) {
+        if (!result.isCompleted && message is T && matches(message))
+          result.complete(message);
+      },
+      onDone: () {
+        if (!result.isCompleted)
+          result.completeError(StateError('Monitor disconnected'));
+      },
+      onError: (Object error) {
+        if (!result.isCompleted) result.completeError(error);
+      },
+    );
+    try {
+      late T response;
+      await Future.wait<void>([
+        result.future.timeout(const Duration(seconds: 15)).then((value) {
+          response = value;
+        }),
+        connection.send(request),
+      ], eagerError: true);
+      return response;
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  Future<({Rect? rect, String? personId, bool enabled})> cameraZone(
+    String camera, {
+    bool save = false,
+    bool disable = false,
+    Rect? zone,
+    String? personId,
+  }) async {
+    final request = CameraZoneMessage(
+      _uuid.v4(),
+      camera,
+      disable
+          ? 'disable'
+          : save
+          ? 'set'
+          : 'get',
+      encodeZone(zone),
+      personId: personId,
+    );
+    final reply = await _request<CameraZoneMessage>(
+      request,
+      (m) => m.requestId == request.requestId && m.camera == camera,
+    );
+    if (reply.operation != 'result')
+      throw StateError('Camera zone unavailable');
+    return (
+      rect: decodeZone(reply.edges),
+      personId: reply.personId,
+      enabled: reply.enabled ?? false,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> people({
+    String? kind,
+    String name = '',
+    String? personId,
+    String? audioId,
+    String? eventId,
+    String? clipId,
+    int index = 0,
+    Offset? point,
+    String? operation,
+    String? target,
+    double start = 0,
+    double end = 1,
+  }) async {
+    final request = DetectionCommand(
+      _uuid.v4(),
+      operation ?? (kind == null ? 'list' : 'enroll'),
+      {
+        'eventId': eventId,
+        'clipId': clipId,
+        'index': index,
+        'x': point?.dx,
+        'y': point?.dy,
+        'target': target,
+        'kind': kind,
+        'name': name,
+        'personId': personId,
+        'audioId': audioId,
+        'start': start,
+        'end': end,
+      },
+    );
+    final reply = await _request<DetectionCommand>(
+      request,
+      (m) => m.requestId == request.requestId,
+    );
+    if (reply.operation != 'result')
+      throw StateError(reply.fields['reason'] as String? ?? 'Could not access the requested sample or profile.');
+    if (operation == 'captureFaces') return (reply.fields['choices'] as List).cast<Map<String,dynamic>>();
+    final profiles = (reply.fields['profiles'] as List)
+        .cast<Map<String, dynamic>>()
+        .toList();
+    final indexSaved = profiles.indexWhere(
+      (p) => p['id'] == reply.fields['savedId'],
+    );
+    if (indexSaved >= 0) profiles.add(profiles.removeAt(indexSaved));
+    return profiles;
+  }
+
+  Future<Set<String>> soundRules([Set<String>? selected]) async {
+    final request = DetectionCommand(
+      _uuid.v4(),
+      selected == null ? 'sounds' : 'setSounds',
+      {'selected': selected?.toList()},
+    );
+    final reply = await _request<DetectionCommand>(
+      request,
+      (m) => m.requestId == request.requestId,
+    );
+    return (reply.fields['selected'] as List).cast<String>().toSet();
+  }
+
+  Future<Uint8List> journalImage({
+    String? clipId,
+    int index = 0,
+    String? camera,
+  }) async {
+    final request = DetectionCommand(
+      _uuid.v4(),
+      camera == null ? 'frame' : 'preview',
+      {'id': clipId, 'index': index, 'camera': camera},
+    );
+    final reply = await _request<DetectionCommand>(
+      request,
+      (m) => m.requestId == request.requestId,
+    );
+    return base64Decode(reply.fields['data'] as String);
+  }
+
+  Future<Uint8List> loadExcerpt(String audioId) async {
+    final request = JournalAudio(_uuid.v4(), audioId);
+    final response = await _request<JournalAudio>(
+      request,
+      (m) => m.reply && m.requestId == request.requestId,
+    );
+    if (response.pcm == null) throw StateError('Excerpt unavailable');
+    return base64Decode(response.pcm!);
+  }
+
+  Future<List<Map<String,dynamic>>> faceOverlay(String sessionId,String trackId) async {
+    final request = DetectionCommand(_uuid.v4(),'faceOverlay',{'sessionId':sessionId,'trackId':trackId});
+    final reply = await _request<DetectionCommand>(request,(m)=>m.requestId==request.requestId);
+    return (reply.fields['boxes'] as List? ?? []).cast<Map<String,dynamic>>();
+  }
+
+  Future<Map<String, dynamic>> cameraResolution(
+    String sessionId,
+    String trackId,
+    String? cameraId,
+    String? mode,
+  ) async {
+    final request = DetectionCommand(_uuid.v4(), 'cameraResolution', {
+      'sessionId': sessionId,
+      'trackId': trackId,
+      if (cameraId != null) 'cameraId': cameraId,
+      if (mode != null) 'mode': mode,
+    });
+    final reply = await _request<DetectionCommand>(
+      request,
+      (m) => m.requestId == request.requestId,
+    );
+    if (reply.operation != 'result')
+      throw StateError(
+        reply.fields['reason'] as String? ?? 'Resolution unavailable',
+      );
+    return reply.fields;
+  }
+
+  Future<Map<String,dynamic>> cameraLight(String sessionId,String trackId,int? level) async {
+    final request = DetectionCommand(_uuid.v4(),'cameraLight',{'sessionId':sessionId,'trackId':trackId,'level':level});
+    final reply = await _request<DetectionCommand>(request,(m)=>m.requestId==request.requestId);
+    if(reply.operation!='result' || reply.fields['max'] is! int) throw StateError(reply.fields['reason'] as String? ?? 'Camera lighting unavailable.');
+    return reply.fields;
+  }
+
+  Future<Map<String,dynamic>> monitorStatus({bool? motion,String? room}) async {
+    final request=DetectionCommand(_uuid.v4(),'monitorStatus',{if(motion!=null)'motion':motion,if(room!=null)'room':room});
+    final reply=await _request<DetectionCommand>(request,(m)=>m.requestId==request.requestId);
+    if(reply.operation!='result' || reply.fields['motion'] is! bool) throw StateError('Monitor status unavailable. Update the Android monitor.');
+    return reply.fields;
+  }
+
+  Future<String> recordCamera(String sessionId,String trackId,bool start) async {
+    final request = DetectionCommand(_uuid.v4(),'recordCamera',{'sessionId':sessionId,'trackId':trackId,'start':start});
+    final reply = await _request<DetectionCommand>(request,(m)=>m.requestId==request.requestId);
+    if(reply.operation!='result') throw StateError(reply.fields['reason'] as String? ?? 'Recording unavailable.');
+    return reply.fields['path'] as String;
+  }
+
+  Future<List<Map<String,dynamic>>> recentWallEvents() async {
+    final request = JournalRequest(_uuid.v4(),null);
+    final reply = await _request<JournalResult>(request,(m)=>m.requestId==request.requestId);
+    return reply.entries ?? (throw StateError('Journal unavailable'));
+  }
+
+  Future<List<Map<String, dynamic>>> loadJournal() async {
+    final connection = _connection;
+    final entries = <Map<String, dynamic>>[];
+    while (identical(connection, _connection)) {
+      final request = JournalRequest(
+        _uuid.v4(),
+        entries.lastOrNull?['id'] as String?,
+      );
+      final reply = await _request<JournalResult>(
+        request,
+        (m) => m.requestId == request.requestId,
+      );
+      final page = reply.entries;
+      if (page == null) throw StateError('Monitor could not read its journal');
+      entries.addAll(page);
+      if (page.length < 30 || entries.length >= 1000) return entries;
+    }
+    throw StateError('Monitor disconnected');
+  }
+
   ControlConnection? _connection;
   StreamSubscription<ControlMessage>? _messageSub;
   ListenerServiceManager? _listenerService;
@@ -149,8 +405,8 @@ class ControlClientController extends Notifier<ControlClientState> {
     _clearLeaseState();
     _listenerDeviceId = identity.deviceId;
 
-    final ip = advertisement.ip;
-    if (ip == null) {
+    final hosts = monitor.connectionHosts(advertisement);
+    if (hosts.isEmpty) {
       const error = 'Monitor is offline or missing IP address';
       state = ControlClientState.error(
         remoteDeviceId: monitor.remoteDeviceId,
@@ -160,7 +416,6 @@ class ControlClientController extends Notifier<ControlClientState> {
       return error;
     }
 
-    _currentHost = ip;
     _currentPort = advertisement.controlPort;
     _expectedFingerprint = monitor.certFingerprint;
 
@@ -173,7 +428,7 @@ class ControlClientController extends Notifier<ControlClientState> {
     _log(
       'Connecting to monitor=${monitor.remoteDeviceId} '
       'name=${monitor.monitorName} '
-      'ip=$ip port=${advertisement.controlPort} '
+      'hosts=$hosts port=${advertisement.controlPort} '
       'expectedFp=${shortFingerprint(monitor.certFingerprint)}',
     );
 
@@ -181,10 +436,12 @@ class ControlClientController extends Notifier<ControlClientState> {
       _client ??= client.ControlClient(identity: identity);
 
       _connection = await _client!.connect(
-        host: ip,
+        host: hosts.first,
+        alternateHosts: hosts.skip(1),
         port: advertisement.controlPort,
         expectedFingerprint: monitor.certFingerprint,
       );
+      _currentHost = _connection!.remoteHost;
 
       _log(
         'Connected to monitor: connectionId=${_connection!.connectionId} '
@@ -218,6 +475,8 @@ class ControlClientController extends Notifier<ControlClientState> {
         connectionId: _connection!.connectionId,
         peerFingerprint: _connection!.peerFingerprint,
       );
+      // The initial server broadcast may arrive before our stream subscription.
+      await requestMonitorSettings();
 
       // Persist connection for session restore
       ref
@@ -257,7 +516,7 @@ class ControlClientController extends Notifier<ControlClientState> {
         :final timestamp,
         :final peakLevel,
       ):
-        _handleNoiseEvent(deviceId, timestamp, peakLevel);
+        _handleNoiseEvent(deviceId, timestamp, peakLevel, message.label);
 
       // WebRTC signaling messages - forward to UI/WebRTC layer
       case StartStreamResponseMessage():
@@ -280,6 +539,15 @@ class ControlClientController extends Notifier<ControlClientState> {
         :final autoStreamType,
         :final autoStreamDurationSec,
       ):
+        if (state.status != ControlClientStatus.connected || _disposed) return;
+        final previous = state.monitorSettings;
+        state = ControlClientState.connected(
+          remoteDeviceId: state.remoteDeviceId!,
+          monitorName: state.monitorName!,
+          connectionId: state.connectionId!,
+          peerFingerprint: state.peerFingerprint!,
+          monitorSettings: message,
+        );
         _handleMonitorSettings(
           threshold: threshold,
           minDurationMs: minDurationMs,
@@ -288,6 +556,14 @@ class ControlClientController extends Notifier<ControlClientState> {
           autoStreamType: autoStreamType,
           autoStreamDurationSec: autoStreamDurationSec,
         );
+        if (previous == null ||
+            previous.supportsQuietThresholds != message.supportsQuietThresholds ||
+            previous.threshold != threshold ||
+            previous.cooldownSeconds != cooldownSeconds ||
+            previous.autoStreamType != autoStreamType ||
+            previous.autoStreamDurationSec != autoStreamDurationSec) {
+          unawaited(_subscribeNoiseLease(force: true));
+        }
 
       default:
         // Other message types handled as needed
@@ -296,7 +572,12 @@ class ControlClientController extends Notifier<ControlClientState> {
   }
 
   /// Handle incoming noise event with deduplication.
-  void _handleNoiseEvent(String remoteDeviceId, int timestamp, int peakLevel) {
+  void _handleNoiseEvent(
+    String remoteDeviceId,
+    int timestamp,
+    int peakLevel,
+    String? label,
+  ) {
     _log(
       'Noise event: remoteDeviceId=$remoteDeviceId peakLevel=$peakLevel timestamp=$timestamp',
     );
@@ -307,6 +588,7 @@ class ControlClientController extends Notifier<ControlClientState> {
       monitorName: state.monitorName ?? 'Monitor',
       timestamp: timestamp,
       peakLevel: peakLevel,
+      label: label,
     );
 
     // Check if already received via FCM
@@ -403,8 +685,6 @@ class ControlClientController extends Notifier<ControlClientState> {
           audioInputGain: audioInputGain,
         );
 
-    // Refresh noise subscription with the latest monitor-provided defaults.
-    unawaited(_subscribeNoiseLease(force: true));
   }
 
   /// Request current settings from the connected monitor.
@@ -576,7 +856,16 @@ class ControlClientController extends Notifier<ControlClientState> {
     _webhookUrl = null;
   }
 
-  Future<void> _subscribeNoiseLease({bool force = false}) async {
+  Future<void> _leaseUpdates = Future.value();
+
+  Future<void> _subscribeNoiseLease({bool force = false}) {
+    final update = _leaseUpdates.then((_) => _applyNoiseLease(force: force));
+    _leaseUpdates = update.catchError((Object e) { _log('Lease update failed: $e'); });
+    return update;
+  }
+
+  Future<void> _applyNoiseLease({required bool force}) async {
+    if (_disposed || state.status != ControlClientStatus.connected) return;
     if (_currentHost == null ||
         _currentPort == null ||
         _expectedFingerprint == null) {
@@ -621,6 +910,7 @@ class ControlClientController extends Notifier<ControlClientState> {
       // Get effective settings from ConnectedMonitorSettings
       // These include monitor's base settings with listener's customizations
       final connectedDeviceId = state.remoteDeviceId;
+      SoundTrigger? soundTrigger;
       int effectiveThreshold = MonitorSettings.defaults.noise.threshold;
       int effectiveCooldown = MonitorSettings.defaults.noise.cooldownSeconds;
       AutoStreamType effectiveAutoStreamType =
@@ -629,13 +919,18 @@ class ControlClientController extends Notifier<ControlClientState> {
           MonitorSettings.defaults.autoStreamDurationSec;
 
       if (connectedDeviceId != null) {
+        await ref.read(connectedMonitorSettingsProvider.future);
         final settingsController = ref.read(
           connectedMonitorSettingsProvider.notifier,
         );
         final monitorSettings = settingsController.getOrDefault(
           connectedDeviceId,
         );
-        effectiveThreshold = monitorSettings.effectiveThreshold;
+        effectiveThreshold = monitorSettings.effectiveThreshold.clamp(10, 100);
+        if (state.monitorSettings?.supportsQuietThresholds == true) {
+          soundTrigger = monitorSettings.soundTrigger ??
+              SoundTrigger(manualDb: -60 + 0.6 * effectiveThreshold);
+        }
         effectiveCooldown = monitorSettings.effectiveCooldownSeconds;
         effectiveAutoStreamType = monitorSettings.effectiveAutoStreamType;
         effectiveAutoStreamDuration =
@@ -651,6 +946,7 @@ class ControlClientController extends Notifier<ControlClientState> {
         webhookUrl: useWebhook ? _webhookUrl : null,
         platform: platform,
         leaseSeconds: null,
+        soundTrigger: soundTrigger,
         threshold: effectiveThreshold,
         cooldownSeconds: effectiveCooldown,
         autoStreamType: effectiveAutoStreamType.name,
@@ -725,7 +1021,7 @@ class ControlClientController extends Notifier<ControlClientState> {
       return fcmToken;
     }
 
-    if (Platform.isLinux || Platform.isAndroid) {
+    if (Platform.isLinux || Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
       final deviceId =
           _listenerDeviceId ??
           ref.read(identityProvider).asData?.value.deviceId;
@@ -923,6 +1219,50 @@ class ControlClientController extends Notifier<ControlClientState> {
 
     if (state.status != ControlClientStatus.idle) {
       state = const ControlClientState.idle();
+    }
+  }
+}
+
+
+/// Independent media-only control connection for a tile in the camera wall.
+class WallControlClient extends ControlClientController {
+  bool _closed = false;
+  @override
+  ControlClientState build() {
+    ref.onDispose(() {
+      _closed = true;
+      _messageSub?.cancel();
+      _connection?.close();
+      _client?.close();
+      _webrtcSignalingController.close();
+    });
+    return const ControlClientState.idle();
+  }
+
+  Future<bool> open(TrustedMonitor monitor, List<String> hosts, int port, DeviceIdentity identity) async {
+    _client = client.ControlClient(identity:identity);
+    try {
+      final connection = await _client!.connect(
+        host: hosts.first, alternateHosts: hosts.skip(1),
+        port: port, expectedFingerprint: monitor.certFingerprint,
+      );
+      if (_closed) {await connection.close();return false;}
+      _connection = connection;
+      void lost() {
+        if (!_closed) state=ControlClientState.error(remoteDeviceId:monitor.remoteDeviceId,monitorName:monitor.monitorName,error:'Connection lost');
+      }
+      _messageSub = connection.messages.listen((message) {
+        if(message is PingMessage) {
+          connection.send(PongMessage(timestamp:message.timestamp));
+        } else if (!_closed) {
+          _webrtcSignalingController.add(message);
+        }
+      },onDone:lost,onError:(Object _) => lost());
+      state=ControlClientState.connected(remoteDeviceId:monitor.remoteDeviceId, monitorName:monitor.monitorName,connectionId:connection.connectionId,peerFingerprint:connection.peerFingerprint);
+      return true;
+    } catch (error) {
+      if (!_closed) state=ControlClientState.error(remoteDeviceId:monitor.remoteDeviceId,monitorName:monitor.monitorName,error:'Monitor unavailable');
+      return false;
     }
   }
 }

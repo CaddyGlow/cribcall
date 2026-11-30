@@ -3,6 +3,7 @@ package com.cribcall.cribcall
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -21,16 +22,19 @@ import kotlin.concurrent.thread
 class AudioCaptureService : Service() {
     private val binder = LocalBinder()
     private var audioRecord: AudioRecord? = null
-    private var isRecording = false
+    @Volatile private var isRecording = false
     private val logTag = "cribcall_audio_svc"
     private val audioSampleRate = 16000
     private val audioChannelConfig = AudioFormat.CHANNEL_IN_MONO
     private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-    private var audioBufferSize = 0
 
     // Callback for sending audio data to Flutter
     var onAudioData: ((ByteArray) -> Unit)? = null
     private var packetCount = 0
+    private var demand = MonitorAudioDemand()
+    private var foregroundMode = AudioForegroundMode.IDLE
+    private var monitorName = "Monitor"
+    private var pendingCapture: Intent? = null
 
     // mDNS advertising
     private var nsdManager: NsdManager? = null
@@ -39,10 +43,17 @@ class AudioCaptureService : Service() {
     private val serviceType = "_baby-monitor._tcp."
 
     companion object {
+        @Volatile var soundDirection: String? = null
+            private set
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.cribcall.START_CAPTURE"
         const val ACTION_ADVERTISE_ONLY = "com.cribcall.ADVERTISE_ONLY"
+        const val ACTION_STOP_AUDIO = "com.cribcall.STOP_AUDIO"
+        const val ACTION_STOP_ADVERTISING = "com.cribcall.STOP_ADVERTISING"
+        private const val ACTION_RETRY_CAPTURE = "com.cribcall.RETRY_CAPTURE"
+        // The notification's Stop button releases both resources.
         const val ACTION_STOP = "com.cribcall.STOP_CAPTURE"
+        const val EXTRA_SOUND_DIRECTION = "soundDirectionEnabled"
 
         // mDNS extras
         const val EXTRA_REMOTE_DEVICE_ID = "remoteDeviceId"
@@ -69,64 +80,53 @@ class AudioCaptureService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                val monitorName = intent.getStringExtra(EXTRA_MONITOR_NAME) ?: "Monitor"
-                val started = startForegroundWithNotification(monitorName, useMicServiceType = true)
-                if (started) {
-                    startAudioCapture()
-                } else {
-                    Log.w(logTag, "Foreground not started, skipping audio capture")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-
-                // Start mDNS advertising if parameters provided
-                val remoteDeviceId = intent.getStringExtra(EXTRA_REMOTE_DEVICE_ID)
-                if (remoteDeviceId != null) {
-                    startMdnsAdvertise(
-                        remoteDeviceId = remoteDeviceId,
-                        monitorName = monitorName,
-                        monitorCertFingerprint = intent.getStringExtra(EXTRA_MONITOR_CERT_FINGERPRINT) ?: "",
-                        controlPort = intent.getIntExtra(EXTRA_CONTROL_PORT, 48080),
-                        pairingPort = intent.getIntExtra(EXTRA_PAIRING_PORT, 48081),
-                        version = intent.getIntExtra(EXTRA_VERSION, 1)
-                    )
-                } else {
-                    Log.w(mdnsLogTag, "Missing remoteDeviceId for ACTION_START, skipping mDNS advertise")
-                }
+        val action = intent?.action ?: return START_NOT_STICKY
+        demand = demand.after(action)
+        intent.getStringExtra(EXTRA_MONITOR_NAME)?.let { monitorName = it }
+        if (!demand.capture) {
+            pendingCapture = null
+            stopAudioCapture()
+        }
+        if (action == ACTION_STOP_ADVERTISING || demand.mode == AudioForegroundMode.IDLE) {
+            stopMdnsAdvertise()
+        }
+        if (!setForegroundMode(demand.mode)) {
+            if (action == ACTION_START) pendingCapture = Intent(intent)
+            // Keep discovery available if Android requires a visible activity to start the mic.
+            if (!demand.discovery || !setForegroundMode(AudioForegroundMode.DISCOVERY)) {
+                setForegroundMode(AudioForegroundMode.IDLE)
+                stopSelf(startId)
             }
-            ACTION_ADVERTISE_ONLY -> {
-                val monitorName = intent.getStringExtra(EXTRA_MONITOR_NAME) ?: "Monitor"
-                val started = startForegroundWithNotification(monitorName, useMicServiceType = false)
-                if (!started) {
-                    Log.w(logTag, "Foreground not started for advertise-only; stopping service")
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-
-                val remoteDeviceId = intent.getStringExtra(EXTRA_REMOTE_DEVICE_ID)
-                if (remoteDeviceId != null) {
-                    startMdnsAdvertise(
-                        remoteDeviceId = remoteDeviceId,
-                        monitorName = monitorName,
-                        monitorCertFingerprint = intent.getStringExtra(EXTRA_MONITOR_CERT_FINGERPRINT) ?: "",
-                        controlPort = intent.getIntExtra(EXTRA_CONTROL_PORT, 48080),
-                        pairingPort = intent.getIntExtra(EXTRA_PAIRING_PORT, 48081),
-                        version = intent.getIntExtra(EXTRA_VERSION, 1)
-                    )
-                } else {
-                    Log.w(mdnsLogTag, "Missing remoteDeviceId for ACTION_ADVERTISE_ONLY, skipping mDNS advertise")
-                }
-            }
-            ACTION_STOP -> {
-                stopMdnsAdvertise()
-                stopAudioCapture()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+            return START_NOT_STICKY
+        }
+        if (demand.mode == AudioForegroundMode.IDLE) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val capture = if (action == ACTION_START) intent else pendingCapture
+        if (demand.capture && capture != null) {
+            startAudioCapture(capture.getBooleanExtra(EXTRA_SOUND_DIRECTION, false))
+            pendingCapture = if (isRecording) null else Intent(capture)
+        }
+        if (action == ACTION_START || action == ACTION_ADVERTISE_ONLY) {
+            intent.getStringExtra(EXTRA_REMOTE_DEVICE_ID)?.let { remoteDeviceId ->
+                startMdnsAdvertise(
+                    remoteDeviceId = remoteDeviceId,
+                    monitorName = monitorName,
+                    monitorCertFingerprint = intent.getStringExtra(EXTRA_MONITOR_CERT_FINGERPRINT) ?: "",
+                    controlPort = intent.getIntExtra(EXTRA_CONTROL_PORT, 48080),
+                    pairingPort = intent.getIntExtra(EXTRA_PAIRING_PORT, 48081),
+                    version = intent.getIntExtra(EXTRA_VERSION, 1)
+                )
             }
         }
         return START_STICKY
+    }
+
+    fun retryCaptureWhileVisible() {
+        if (pendingCapture != null && demand.capture) {
+            startService(Intent(this, AudioCaptureService::class.java).setAction(ACTION_RETRY_CAPTURE))
+        }
     }
 
     override fun onDestroy() {
@@ -136,133 +136,108 @@ class AudioCaptureService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundWithNotification(
-        monitorName: String,
-        useMicServiceType: Boolean,
-    ): Boolean {
+    private fun setForegroundMode(mode: AudioForegroundMode): Boolean {
+        if (mode == foregroundMode) return true
+        if (mode == AudioForegroundMode.IDLE) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregroundMode = mode
+            return true
+        }
+        val recording = mode == AudioForegroundMode.MICROPHONE
         val notification = NotificationHelper.buildForegroundNotification(
             context = this,
             channelId = NotificationHelper.CHANNEL_ID_AUDIO_CAPTURE,
             title = "CribCall Monitoring",
-            text = "$monitorName - Listening for sounds...",
+            text = if (recording) "$monitorName - Listening for sounds..." else "$monitorName - Available to viewers",
             serviceClass = AudioCaptureService::class.java,
             stopAction = ACTION_STOP,
             notificationId = NOTIFICATION_ID,
             smallIcon = android.R.drawable.ic_btn_speak_now
         )
-
-        var started = false
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val serviceType = if (useMicServiceType) {
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val type = if (recording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                startForeground(NOTIFICATION_ID, notification, type)
             } else {
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            }
-            try {
-                startForeground(NOTIFICATION_ID, notification, serviceType)
-                started = true
-                Log.i(
-                    logTag,
-                    "Foreground notification started for $monitorName type=${if (useMicServiceType) "mic" else "dataSync"}"
-                )
-            } catch (e: SecurityException) {
-                Log.e(
-                    logTag,
-                    "Foreground service start failed with ${if (useMicServiceType) "mic" else "dataSync"} type: ${e.message}"
-                )
-                if (useMicServiceType) {
-                    try {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        )
-                        started = true
-                        Log.i(
-                            logTag,
-                            "Foreground notification started for $monitorName with dataSync fallback"
-                        )
-                    } catch (fallback: Exception) {
-                        Log.e(
-                            logTag,
-                            "Foreground service fallback failed: ${fallback.message}"
-                        )
-                    }
-                }
-            } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
-                Log.e(
-                    logTag,
-                    "Foreground service start not allowed (SDK guards): ${e.message}"
-                )
-            }
-        }
-
-        if (!started) {
-            try {
                 startForeground(NOTIFICATION_ID, notification)
-                started = true
-                Log.i(logTag, "Foreground notification started for $monitorName (no type)")
-            } catch (e: Exception) {
-                Log.e(logTag, "Foreground service start failed: ${e.message}")
             }
+            foregroundMode = mode
+            Log.i(logTag, "Foreground mode: $mode")
+            true
+        } catch (error: RuntimeException) {
+            Log.w(logTag, "Could not enter $mode foreground mode", error)
+            false
         }
-        return started
     }
 
-    private fun startAudioCapture() {
+    private fun startAudioCapture(soundDirectionEnabled: Boolean) {
         if (isRecording) {
             Log.w(logTag, "Already recording")
             return
         }
 
-        audioBufferSize = AudioRecord.getMinBufferSize(
-            audioSampleRate,
-            audioChannelConfig,
-            audioFormat
-        )
-        if (audioBufferSize == AudioRecord.ERROR || audioBufferSize == AudioRecord.ERROR_BAD_VALUE) {
-            Log.e(logTag, "Invalid buffer size: $audioBufferSize")
-            return
+        fun open(rate: Int, channels: Int, source: Int): AudioRecord? {
+            val minimum = AudioRecord.getMinBufferSize(rate, channels, audioFormat)
+            if (minimum <= 0) return null
+            val recorder = try {
+                AudioRecord(source, rate, channels, audioFormat, maxOf(minimum * 2, 7680))
+            } catch (e: RuntimeException) {
+                Log.w(logTag, "Cannot open audio input", e)
+                return null
+            }
+            try {
+                recorder.startRecording()
+                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) return recorder
+            } catch (e: RuntimeException) {
+                Log.w(logTag, "Cannot start audio input", e)
+            }
+            recorder.release()
+            return null
         }
 
-        audioBufferSize = maxOf(audioBufferSize, 640)
-
-        try {
-            audioRecord = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                audioSampleRate,
-                audioChannelConfig,
-                audioFormat,
-                audioBufferSize * 2
-            )
-        } catch (e: SecurityException) {
-            Log.e(logTag, "SecurityException creating AudioRecord: ${e.message}")
-            return
-        }
-
-        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-            Log.e(logTag, "AudioRecord failed to initialize")
-            audioRecord?.release()
-            audioRecord = null
-            return
-        }
-
+        val stereo = if (Build.DEVICE == "tegu") {
+            open(48000, AudioFormat.CHANNEL_IN_STEREO, MediaRecorder.AudioSource.UNPROCESSED)
+        } else null
+        val recorder = stereo ?: open(audioSampleRate, audioChannelConfig, MediaRecorder.AudioSource.MIC) ?: return
+        audioRecord = recorder
         isRecording = true
-        audioRecord?.startRecording()
-        Log.i(logTag, "Started audio capture, bufferSize=$audioBufferSize")
+        soundDirection = null
 
         thread(name = "AudioCaptureThread") {
-            val buffer = ShortArray(320) // 20 ms at 16 kHz, independent of the hardware buffer
+            val buffer = ShortArray(if (stereo != null) 1920 else 320)
+            val estimator = if (stereo != null && soundDirectionEnabled) SoundDirection() else null
+            var mappedStereo = false
+            var block = 0
+            var offset = 0
             val handler = Handler(Looper.getMainLooper())
 
-            while (isRecording) {
-                val readResult = audioRecord?.read(buffer, 0, buffer.size) ?: -1
+            while (isRecording && audioRecord === recorder) {
+                val readResult = recorder.read(buffer, offset, buffer.size - offset)
                 if (readResult > 0) {
-                    val byteBuffer = ByteBuffer.allocate(readResult * 2)
+                    offset += readResult
+                    if (offset < buffer.size) continue
+                    offset = 0
+                    if (stereo != null && block++ % 3 == 0) {
+                        val microphones = runCatching { recorder.activeMicrophones }.getOrDefault(emptyList())
+                        fun direct(address: String, channel: Int) = microphones.any { mic ->
+                            mic.address == address && mic.channelMapping.any { it.first == channel && it.second == 1 }
+                        }
+                        mappedStereo = direct("bottom", 0) && direct("back", 1)
+                        soundDirection = if (mappedStereo) estimator?.estimate(buffer, buffer.size) else null
+                    }
+                    val byteBuffer = ByteBuffer.allocate(if (mappedStereo) 1281 else 640)
+                    if (mappedStereo) byteBuffer.put(2.toByte())
                     byteBuffer.order(ByteOrder.LITTLE_ENDIAN)
-                    for (i in 0 until readResult) {
-                        byteBuffer.putShort(buffer[i])
+                    for (i in 0 until 320) {
+                        // Average three successive bottom-mic samples for 16 kHz mono listeners.
+                        val sample = if (stereo == null) buffer[i] else
+                            ((buffer[6*i].toInt() + buffer[6*i+2] + buffer[6*i+4]) / 3).toShort()
+                        if (mappedStereo) {
+                            val top = (buffer[6*i+1].toInt() + buffer[6*i+3] + buffer[6*i+5]) / 3
+                            byteBuffer.putShort(top.toShort())
+                        }
+                        byteBuffer.putShort(sample)
                     }
                     val bytes = byteBuffer.array()
 
@@ -286,6 +261,7 @@ class AudioCaptureService : Service() {
         if (!isRecording) return
 
         isRecording = false
+        soundDirection = null
         try {
             audioRecord?.stop()
         } catch (e: Exception) {

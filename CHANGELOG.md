@@ -1,6 +1,58 @@
 # Changelog
 
 ## Unreleased
+
+- Keep the iPhone monitor awake during live video and tell viewers to unlock it when starting video in the background. Audio-only monitoring still allows Auto-Lock.
+
+- Listen to several paired rooms together with **Listen to all** or **All cameras**. Each room has its own mute control.
+
+- Keep the Android room microphone active when the screen locks and the monitor refreshes its network advertisement.
+
+- Add optional live French captions for the monitor’s audio while listening or watching on an Android viewer. Recognition runs on the viewer, including during muted playback.
+
+- Add a native macOS viewer with Bonjour discovery, Keychain identity, stereo playback, and local noise alerts.
+ - Choose Auto or a supported fixed size for each live Android camera in Video settings.
+ - Show 30 seconds of sound on the full-width L/R waveforms. Each trace follows its microphone’s background level so steady dryer noise stays thin and brief louder sounds stand out.
+ - Raise single-camera live capture to 1280 × 720 at 15 frames per second for more detail when zooming.
+ - Show the received video resolution in the top-left corner of each live camera feed.
+ - Set an exact manual sound threshold or use Auto to alert above changing background noise. Both run on the room monitor while the viewer is closed.
+ - Sharpen zoomed Android camera previews and show live room levels down to −96 dBFS on the detection meter.
+ - Pinch to zoom or tap for 2× in the live camera view. The room sound meter shows this viewer’s adjustable detection limit.
+ - Show the monitor’s resolved mDNS hostname in pairing details and include it alongside the IP addresses in its QR code.
+ - Prefer the iPhone’s LAN address in pairing codes and try alternate addresses when the viewer cannot reach the first one.
+ - Keep live speech continuous across brief delays in mobile audio transmission and Android playback.
+ - Adjust a paired monitor's microphone gain from the viewer's device settings during a live stream.
+ - Show quiet 16-bit audio down to −96 dBFS in the viewer meter and both Pixel 9a channel waveforms.
+ - Add iPhone monitor and viewer support for cross-platform pairing, live audio and video, local detection and recognition, camera recording, and optional APNs noise alerts.
+ - Play Pixel 9a stereo audio with separate left and right waveforms and swappable channels. Sound direction estimation is off by default on both the monitor and viewer.
+ - Show the connected Wi-Fi network name and access-point BSSID in monitor status.
+ - Keep battery and network indicators in device headers and group per-device settings by task.
+ - Add opt-in low-rate motion journaling in camera zones and show monitor battery, connectivity, gyroscope, and assigned room in the viewer.
+ - Resume a manually opened single-monitor listening or video session after a connection loss.
+ - Automatically reconnect interrupted feeds while All cameras is open.
+ - Show a rolling sound waveform per monitor in All cameras and remember live brightness and saturation adjustments per camera.
+ - Adjust camera lighting live as the viewer moves the brightness slider.
+ - Wake a locked Android monitor for the front camera’s white-screen light and acknowledge brightness after its light window appears.
+ - Control the Android monitor’s rear flashlight strength or front white-screen brightness from each live camera.
+ - Show the last 30 seconds of incoming sound on a waveform, including during muted playback.
+ - Show incoming audio level while listening or watching live video.
+ - Remember each monitor’s last video mode and lens, camera rotation, wall zoom and hidden cameras on the viewer.
+ - Rotate individual live camera views and their face overlays clockwise.
+ - Keep live previews within the window, isolate texture repaints, and keep face alerts from toggling the viewer’s audio playback controls.
+ - Label faces on live Android camera feeds in the viewer and camera wall.
+ - Show current person names in historical journal entries and retain a named profile’s label when merging into an automatically numbered profile.
+ - Avoid assigning new face IDs to ambiguous matches and one-off sightings.
+ - Keep person-specific face detection zones working after merging profiles.
+ - Add camera visibility, digital zoom, manual video recording and live detection events to the camera wall.
+ - Fix Android monitor replies going missing after repeated service starts.
+ - Add an optional multi-monitor CCTV wall and automatically reconcile face and voice recognition profiles across paired monitors while the viewer is open.
+ - Let the viewer choose a captured face for enrollment and explain when the camera finds none.
+ - Use 16 KiB page-aligned native recognition runtimes on 64-bit Android and check ELF segments and APK packaging with `scripts/check_android_page_size.py`.
+ - Add local Android face and speaker matching, reviewable unknown groups, and sound labels for cries and doors. Paired viewers can play timestamped camera clips and correct enrolled identities.
+ - Save per-camera zone definitions and enroll face or voice samples from paired viewers. Voice enrollment also supports a selected portion of a journal excerpt.
+ - Keep up to 1,000 detections and 256 MiB of event media on the monitor and show them in the paired viewer’s Journal.
+ - Fix blank camera views on Linux by attaching each renderer to its negotiated video track.
+ - Stop polling when a pairing sheet closes and isolate each numeric pairing attempt.
  - View the front and rear cameras simultaneously on compatible Android monitors.
  - Add live camera viewing and switching on Android and Linux. Limit video bandwidth and queued Android audio for slower Wi-Fi. Keep Android monitors discoverable until they leave the network.
  - Simplify the Android and Linux viewer. Pair nearby monitors, start or stop listening in one tap, and use local audio without Firebase configuration.

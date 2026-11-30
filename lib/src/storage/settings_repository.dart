@@ -51,7 +51,9 @@ class MonitorSettingsRepository extends _BaseSettingsRepository {
 
   Future<void> save(MonitorSettings settings) async {
     final file = await _file('monitor_settings.json');
-    await file.writeAsString(jsonEncode(settings.toJson()));
+    final temporary = File('${file.path}.tmp');
+    await temporary.writeAsString(jsonEncode(settings.toJson()), flush: true);
+    await temporary.rename(file.path);
   }
 }
 

@@ -149,6 +149,38 @@ void main() {
   });
 
   testWidgets(
+    'Listen to all keeps both rooms visible and mutes each independently',
+    (tester) async {
+      const rooms = [
+        TrustedMonitor(
+          remoteDeviceId: 'one',
+          monitorName: 'Upstairs',
+          certFingerprint: 'one',
+          addedAtEpochSec: 0,
+        ),
+        TrustedMonitor(
+          remoteDeviceId: 'two',
+          monitorName: 'Downstairs',
+          certFingerprint: 'two',
+          addedAtEpochSec: 0,
+        ),
+      ];
+      await open(tester, paired: rooms, nearby: []);
+      await tester.tap(find.text('Listen to all'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Mute Upstairs'), findsOneWidget);
+      expect(find.byTooltip('Mute Downstairs'), findsOneWidget);
+      await tester.tap(find.byTooltip('Mute Upstairs'));
+      await tester.pump();
+      expect(find.byTooltip('Unmute Upstairs'), findsOneWidget);
+      expect(find.byTooltip('Mute Downstairs'), findsOneWidget);
+      await tester.tap(find.byTooltip('Unmute Upstairs'));
+      await tester.pump();
+      expect(find.byTooltip('Mute Upstairs'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'Listen connects with the saved pin then starts audio, Stop keeps control connected',
     (tester) async {
       await open(tester);

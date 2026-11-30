@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../config/build_flags.dart';
+
 /// Platform-specific background service management for continuous audio monitoring.
 /// On Android, this uses a foreground service with notification.
 /// On iOS, this would use background audio modes (not yet implemented).
@@ -41,7 +43,10 @@ class AndroidBackgroundServiceManager implements BackgroundServiceManager {
   Future<void> startForegroundMonitoring() async {
     developer.log('Starting Android foreground service', name: 'background_service');
     try {
-      await _channel.invokeMethod<void>('start');
+      await _channel.invokeMethod<void>(
+        'start',
+        kSoundDirectionEnabled ? {'soundDirectionEnabled': true} : null,
+      );
       developer.log('Foreground service started', name: 'background_service');
     } on PlatformException catch (e) {
       developer.log(

@@ -27,10 +27,12 @@ import androidx.lifecycle.Lifecycle
  * including mDNS discovery, audio capture, and monitor server services.
  */
 class MainActivity : FlutterActivity() {
+    private var liveCaptions: LiveCaptions? = null
 
     // -----------------------------------------------------------------------------
     // Channel names
     // -----------------------------------------------------------------------------
+    private val cameraLight by lazy { CameraLight(this) }
     private val mdnsChannel = "cribcall/mdns"
     private val mdnsEvents = "cribcall/mdns_events"
     private val deviceInfoChannel = "cribcall/device_info"
@@ -52,7 +54,7 @@ class MainActivity : FlutterActivity() {
     // Managers and services
     // -----------------------------------------------------------------------------
     private var mdnsDiscoveryManager: MdnsDiscoveryManager? = null
-    private var audioPlaybackService: AudioPlaybackService? = null
+    private val audioOutputs = mutableMapOf<String?, AudioPlaybackService>()
     private var audioCaptureService: AudioCaptureService? = null
     private var monitorService: MonitorService? = null
 
@@ -121,9 +123,39 @@ class MainActivity : FlutterActivity() {
     // -----------------------------------------------------------------------------
     // Flutter engine configuration
     // -----------------------------------------------------------------------------
+    private val journalWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val identityEncoder by lazy { JournalIdentityEncoder(this) }
+    private val journalClassifier by lazy { JournalSoundClassifier(assets) }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        liveCaptions = LiveCaptions(applicationContext, messenger)
+        MethodChannel(messenger, "cribcall/monitor_status").setMethodCallHandler { call, reply -> monitorStatus(this, reply, call.method != "summary") }
+        MethodChannel(messenger, "cribcall/camera_resolution",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+            .setMethodCallHandler(CameraResolution(this)::handle)
+        MethodChannel(messenger, "cribcall/camera_light").setMethodCallHandler(cameraLight::handle)
+        MethodChannel(messenger, "cribcall/sound_classifier").setMethodCallHandler { call, result ->
+            val pcm = call.arguments as? ByteArray
+            if (call.method !in setOf("classify", "voice", "faces", "enrollmentFaces") || pcm == null) {
+                result.notImplemented()
+            } else {
+                journalWorker.execute {
+                    try {
+                        val label: Any? = when (call.method) {
+                            "voice" -> identityEncoder.voice(pcm)
+                            "faces" -> identityEncoder.faces(pcm)
+                            "enrollmentFaces" -> identityEncoder.faces(pcm, enrollment = true)
+                            else -> journalClassifier.classify(pcm)
+                        }
+                        runOnUiThread { result.success(label) }
+                    } catch (error: Exception) {
+                        runOnUiThread { result.error("classification", error.message, null) }
+                    }
+                }
+            }
+        }
 
         // Create notification channels
         NotificationHelper.createNotificationChannels(this)
@@ -198,6 +230,38 @@ class MainActivity : FlutterActivity() {
     private fun setupDeviceInfoChannel(messenger: io.flutter.plugin.common.BinaryMessenger) {
         MethodChannel(messenger, deviceInfoChannel).setMethodCallHandler { call, result ->
             when (call.method) {
+                "indexRecording" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.error("invalid_args", "Missing recording path", null)
+                    } else {
+                        Thread {
+                            // The plugin finalizes the MP4 on its encoder thread.
+                            // Wait for the duration metadata before indexing it.
+                            var ready = false
+                            for (attempt in 1..30) {
+                                val reader = android.media.MediaMetadataRetriever()
+                                try {
+                                    reader.setDataSource(path)
+                                    ready = (reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0
+                                } catch (_: RuntimeException) {
+                                } finally {
+                                    reader.release()
+                                }
+                                if (ready) break
+                                Thread.sleep(100)
+                            }
+                            if (ready) {
+                                android.media.MediaScannerConnection.scanFile(applicationContext, arrayOf(path), arrayOf("video/mp4"), null)
+                            }
+                            runOnUiThread {
+                                if (ready) result.success(null)
+                                else result.error("invalid_recording", "The recording contains no playable video.", null)
+                            }
+                        }.start()
+                    }
+                }
+                "moviesDirectory" -> result.success(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MOVIES).absolutePath)
                 "concurrentCameraPair" -> {
                     val cameras = getSystemService(android.hardware.camera2.CameraManager::class.java)
                     val pair = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -212,6 +276,7 @@ class MainActivity : FlutterActivity() {
                     } else null
                     result.success(pair)
                 }
+                "getSoundDirection" -> result.success(AudioCaptureService.soundDirection)
                 "getDeviceName" -> result.success(resolveDeviceName())
                 else -> result.notImplemented()
             }
@@ -279,22 +344,22 @@ class MainActivity : FlutterActivity() {
 
     private fun setupAudioPlaybackChannel(messenger: io.flutter.plugin.common.BinaryMessenger) {
         MethodChannel(messenger, audioPlaybackChannel).setMethodCallHandler { call, result ->
+            val outputId = call.argument<String>("outputId")
             when (call.method) {
                 "start" -> {
-                    if (audioPlaybackService == null) {
-                        audioPlaybackService = AudioPlaybackService()
-                    }
-                    result.success(audioPlaybackService?.start() == true)
+                    val output = audioOutputs.getOrPut(outputId) { AudioPlaybackService() }
+                    val started = output.start()
+                    if (!started) audioOutputs.remove(outputId)?.stop()
+                    result.success(started)
                 }
                 "stop" -> {
-                    audioPlaybackService?.stop()
-                    audioPlaybackService = null
+                    audioOutputs.remove(outputId)?.stop()
                     result.success(null)
                 }
                 "write" -> {
                     val data = call.argument<ByteArray>("data")
                     if (data != null) {
-                        audioPlaybackService?.write(data)
+                        audioOutputs[outputId]?.write(data)
                         result.success(null)
                     } else {
                         result.error("invalid_args", "Missing audio data", null)
@@ -302,7 +367,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "setVolume" -> {
                     val volume = call.argument<Double>("volume") ?: 1.0
-                    audioPlaybackService?.setVolume(volume.toFloat())
+                    audioOutputs[outputId]?.setVolume(volume.toFloat())
                     result.success(null)
                 }
                 else -> result.notImplemented()
@@ -400,12 +465,12 @@ class MainActivity : FlutterActivity() {
         ensureNotificationPermission()
 
         val args = call.arguments as? Map<*, *>
-        if (args != null && args.isNotEmpty()) {
+        if (args != null && args.containsKey(AudioCaptureService.EXTRA_REMOTE_DEVICE_ID)) {
             pendingMdnsParams = args
         }
 
         try {
-            startAudioCaptureService()
+            startAudioCaptureService(args?.get(AudioCaptureService.EXTRA_SOUND_DIRECTION) == true)
             result.success(null)
         } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
             result.error(
@@ -517,9 +582,10 @@ class MainActivity : FlutterActivity() {
         bindService(intent, audioServiceConnection, Context.BIND_AUTO_CREATE)
     }
 
-    private fun startAudioCaptureService() {
+    private fun startAudioCaptureService(soundDirectionEnabled: Boolean) {
         Log.i(audioLogTag, "Starting audio capture foreground service")
         val intent = buildMdnsIntent(AudioCaptureService.ACTION_START)
+        intent.putExtra(AudioCaptureService.EXTRA_SOUND_DIRECTION, soundDirectionEnabled)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
@@ -530,7 +596,7 @@ class MainActivity : FlutterActivity() {
     private fun stopAudioCaptureService() {
         Log.i(audioLogTag, "Stopping audio capture service")
         val intent = Intent(this, AudioCaptureService::class.java).apply {
-            action = AudioCaptureService.ACTION_STOP
+            action = AudioCaptureService.ACTION_STOP_AUDIO
         }
         startService(intent)
     }
@@ -627,7 +693,7 @@ class MainActivity : FlutterActivity() {
         pendingMdnsParams = null
         pendingAdvertiseStart = false
         val intent = Intent(this, AudioCaptureService::class.java).apply {
-            action = AudioCaptureService.ACTION_STOP
+            action = AudioCaptureService.ACTION_STOP_ADVERTISING
         }
         startService(intent)
     }
@@ -726,6 +792,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         monitorService?.refreshCameraPermission()
+        audioCaptureService?.retryCaptureWhileVisible()
         if (pendingAdvertiseStart) {
             pendingAdvertiseStart = false
             // Let Flutter handle restart based on monitoring state
@@ -733,8 +800,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        audioPlaybackService?.stop()
-        audioPlaybackService = null
+        liveCaptions?.dispose()
+        liveCaptions = null
+        cameraLight.clear()
+        audioOutputs.values.forEach { it.stop() }
+        audioOutputs.clear()
 
         if (audioServiceBound) {
             unbindService(audioServiceConnection)
@@ -747,6 +817,8 @@ class MainActivity : FlutterActivity() {
         }
 
         mdnsDiscoveryManager?.stopDiscovery()
+        journalWorker.execute { journalClassifier.close(); identityEncoder.close() }
+        journalWorker.shutdown()
         super.onDestroy()
     }
 }

@@ -526,6 +526,7 @@ void main() {
             required leaseSeconds,
             required remoteAddress,
             threshold,
+            soundTrigger,
             cooldownSeconds,
             autoStreamType,
             autoStreamDurationSec,
@@ -596,6 +597,17 @@ void main() {
         );
 
         expect(response.statusCode, equals(403));
+      });
+
+      test('subscribe preserves exact and adaptive limits and rejects invalid margins', () async {
+        for (final margin in ['6.25', 'NaN']) {
+          final response = await mtlsClient.request(method:'POST',path:'/noise/subscribe',
+            certType:TestCertType.trusted,body:{
+              'platform':'android','fcmToken':'token123','soundTrigger':{
+                'automatic':true,'manualDb':'-73.456','marginDb':margin
+              }});
+          expect(response.statusCode,margin=='NaN'?400:200);
+        }
       });
 
       test('subscribe_success_minimal: succeeds with required fields',

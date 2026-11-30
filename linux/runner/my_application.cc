@@ -14,6 +14,33 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+// Read the WebRTC RGBA buffer without compositing an external GL texture.
+static void read_camera_pixels(FlMethodChannel*, FlMethodCall* call, gpointer data) {
+  FlValue* args = fl_method_call_get_args(call);
+  if (g_strcmp0(fl_method_call_get_name(call), "read") != 0 ||
+      fl_value_get_type(args) != FL_VALUE_TYPE_INT) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  auto* registrar = FL_TEXTURE_REGISTRAR(data);
+  auto* texture = FL_TEXTURE_REGISTRAR_GET_IFACE(registrar)->lookup_texture(
+      registrar, fl_value_get_int(args));
+  const uint8_t* pixels = nullptr;
+  uint32_t width = 0, height = 0;
+  g_autoptr(FlValue) frame = fl_value_new_map();
+  if (texture != nullptr && FL_IS_PIXEL_BUFFER_TEXTURE(texture) &&
+      FL_PIXEL_BUFFER_TEXTURE_GET_CLASS(texture)->copy_pixels(
+          FL_PIXEL_BUFFER_TEXTURE(texture), &pixels, &width, &height, nullptr) &&
+      pixels != nullptr && width > 0 && height > 0 &&
+      static_cast<uint64_t>(width) * height <= 4096u * 2160u) {
+    fl_value_set_string_take(frame, "width", fl_value_new_int(width));
+    fl_value_set_string_take(frame, "height", fl_value_new_int(height));
+    fl_value_set_string_take(frame, "pixels", fl_value_new_uint8_list(
+        pixels, static_cast<size_t>(width) * height * 4));
+  }
+  fl_method_call_respond_success(call, frame, nullptr);
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
@@ -75,6 +102,12 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  auto* engine = fl_view_get_engine(view);
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) pixels = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "cribcall/video_pixels", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(pixels, read_camera_pixels,
+      fl_engine_get_texture_registrar(engine), nullptr);
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 

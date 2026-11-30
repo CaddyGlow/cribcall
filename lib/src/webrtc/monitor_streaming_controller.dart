@@ -1,13 +1,23 @@
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../control/control_messages.dart';
 import '../state/app_state.dart';
 import 'monitor_webrtc_session.dart';
+
+Future<Uint8List> _cameraJpeg(MediaStreamTrack track) async {
+  if (!Platform.isIOS) return (await track.captureFrame()).asUint8List();
+  final frame = await const MethodChannel('cribcall/ios_camera')
+      .invokeMethod<Uint8List>('snapshot', {'track': track.id});
+  if (frame == null) throw StateError('The iPhone camera returned no frame.');
+  return frame;
+}
 
 /// State for a single streaming session.
 class MonitorStreamSession {
@@ -75,6 +85,75 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     _sendToConnection = callback;
   }
 
+  Future<void> _cameraWork = Future.value();
+  Future<T> _withCamera<T>(Future<T> Function() action) {
+    final next = _cameraWork.then((_) => action());
+    _cameraWork = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  MediaStream? _journalCamera;
+  String? _journalFacing;
+  bool _lowPowerCamera = false;
+
+  Future<void> _releaseJournalCamera() async {
+    final camera = _journalCamera;
+    _journalCamera = null;
+    _journalFacing = null;
+    if (camera == null) return;
+    for (final track in camera.getTracks()) {
+      await track.stop();
+    }
+    await camera.dispose();
+  }
+
+  Future<void> stopJournalCamera() => _withCamera(_releaseJournalCamera);
+
+  Future<Uint8List?> journalFrame(String camera, {bool lowPower = false}) => _withCamera(() async {
+    MediaStreamTrack? track;
+    final streaming = state.activeSessions.values.where(
+      (s) => s.mediaType != 'audio',
+    );
+    if (streaming.isNotEmpty) {
+      for (final s in streaming) {
+        track = _webrtcSessions[s.sessionId]?.trackForFacing(camera);
+        if (track != null) break;
+      }
+    } else {
+      if (_journalFacing != camera || _lowPowerCamera != lowPower) {
+        await _releaseJournalCamera();
+        _journalCamera = await navigator.mediaDevices.getUserMedia({
+          'audio': false,
+          'video': {
+            'facingMode': camera == 'front' ? 'user' : 'environment',
+            'width': lowPower ? 320 : 640,
+            'height': lowPower ? 240 : 480,
+            'frameRate': lowPower ? 2 : 10,
+          },
+        });
+        _journalFacing = camera;
+        _lowPowerCamera = lowPower;
+      }
+      track = _journalCamera?.getVideoTracks().firstOrNull;
+    }
+    if (track == null) return null;
+    return _cameraJpeg(track).timeout(const Duration(seconds: 3));
+  });
+
+  Future<Uint8List> captureFaceSample(String connectionId) async {
+    final session = state.activeSessions.values.firstWhere(
+      (s) => s.connectionId == connectionId && s.mediaType != 'audio',
+    );
+    final track = _webrtcSessions[session.sessionId]?.localStream
+        ?.getVideoTracks()
+        .firstOrNull;
+    if (track == null)
+      throw StateError('Start camera viewing before enrolling a face.');
+    return _withCamera(
+      () => _cameraJpeg(track).timeout(const Duration(seconds: 4)),
+    );
+  }
+
   /// Handle incoming stream request from a listener.
   Future<void> handleStreamRequest({
     required String sessionId,
@@ -110,11 +189,14 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
 
     // Create WebRTC session
     try {
+      if (mediaType != 'audio') await stopJournalCamera();
       await _createWebRtcSession(sessionId, connectionId, mediaType);
     } catch (e) {
       if (!state.hasSession(sessionId)) return;
       _log('Error creating WebRTC session: $e');
-      final reason = mediaType == 'audio_dual_video'
+      final reason = e is PlatformException && e.code == 'camera_background' && e.message != null
+          ? e.message!
+          : mediaType == 'audio_dual_video'
           ? 'Could not open both cameras together. Try Watch video.'
           : mediaType == 'audio_video'
           ? 'Open CribCall on the monitor and allow camera access. If the camera is busy, close the other camera app and try again.'
@@ -232,6 +314,48 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
     }
   }
 
+  Future<Uint8List?> overlayFrame(String connectionId, String sessionId, String trackId) =>
+      _withCamera(() async {
+        final session = _webrtcSessions[sessionId];
+        if (session == null || state.getSession(sessionId)?.connectionId != connectionId) return null;
+        for (final facing in ['rear','front']) {
+          final track = session.trackForFacing(facing);
+          if (track != null && track.id == trackId) {
+            return _cameraJpeg(track).timeout(const Duration(seconds: 2));
+          }
+        }
+        return null;
+      });
+
+  Future<Map<String, dynamic>> cameraResolution(
+    String connectionId,
+    String sessionId,
+    String trackId,
+    String? cameraId,
+    String? mode,
+  ) => _withCamera(() async {
+    final session = _webrtcSessions[sessionId];
+    if (state.getSession(sessionId)?.connectionId != connectionId ||
+        session == null) {
+      throw StateError('Reconnect the camera.');
+    }
+    return session.cameraResolution(trackId, cameraId, mode);
+  });
+
+  Future<Map<String,dynamic>> cameraLight(String connectionId,String sessionId,String trackId,int? level) {
+    final session = _webrtcSessions[sessionId];
+    if (state.getSession(sessionId)?.connectionId != connectionId || session == null) throw StateError('Reconnect the camera.');
+    return session.cameraLight(trackId,level);
+  }
+
+  Future<String> recordCamera(String connectionId, String sessionId, String trackId, bool start) {
+    final session = _webrtcSessions[sessionId];
+    if (state.getSession(sessionId)?.connectionId != connectionId || session == null) {
+      throw StateError('Reconnect the camera to record.');
+    }
+    return session.recordCamera(trackId, start);
+  }
+
   Future<void> switchCamera(
     String connectionId,
     SwitchCameraMessage request,
@@ -242,7 +366,7 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
         session?.mediaType != 'audio_video') {
       return;
     }
-    final success = await _webrtcSessions[sessionId]?.switchCamera() ?? false;
+    final success = await _withCamera(() async => await _webrtcSessions[sessionId]?.switchCamera() ?? false);
     if (state.hasSession(sessionId)) {
       await _sendToConnection?.call(
         connectionId,
@@ -348,6 +472,7 @@ class MonitorStreamingController extends Notifier<MonitorStreamingState> {
   }
 
   Future<void> _cleanup() async {
+    await stopJournalCamera();
     _log('Cleaning up monitor streaming controller');
     for (final sessionId in _webrtcSessions.keys.toList()) {
       await _endSession(sessionId, 'Controller disposed');

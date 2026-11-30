@@ -14,7 +14,7 @@ abstract class IdentityStore {
   Future<void> delete();
 
   factory IdentityStore.create({String? overrideDirectoryPath}) {
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS || Platform.isMacOS)) {
       return SecureIdentityStore();
     }
     final baseDir =
@@ -71,9 +71,17 @@ class SecureIdentityStore implements IdentityStore {
           storage ??
           const FlutterSecureStorage(
             aOptions: AndroidOptions(encryptedSharedPreferences: true),
+            mOptions: MacOsOptions(useDataProtectionKeyChain: false),
           );
 
   final FlutterSecureStorage _storage;
+  // A macOS Keychain access dialog can remain open while the user decides.
+  Future<T> _waitForKeychain<T>(Future<T> operation, T Function() onTimeout) {
+    return Platform.isMacOS
+        ? operation
+        : operation.timeout(const Duration(seconds: 5), onTimeout: onTimeout);
+  }
+
   static const _key = 'cribcall_device_identity';
   static const _metaKeyPrefix = 'cribcall_identity_meta_';
   static const _metaKeyCreatedAt = '${_metaKeyPrefix}created_at';
@@ -182,9 +190,9 @@ class SecureIdentityStore implements IdentityStore {
     bool found = false;
 
     try {
-      final value = await _storage.read(key: _key).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
+      final value = await _waitForKeychain(
+        _storage.read(key: _key),
+        () {
           debugPrint('[identity_store] SecureIdentityStore.read() TIMEOUT');
           errorMsg = 'TIMEOUT after 5 seconds';
           return null;
@@ -214,9 +222,9 @@ class SecureIdentityStore implements IdentityStore {
     final isFirstWrite = prefs.getString(_metaKeyCreatedAt) == null;
 
     try {
-      await _storage.write(key: _key, value: jsonEncode(data)).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
+      await _waitForKeychain(
+        _storage.write(key: _key, value: jsonEncode(data)),
+        () {
           debugPrint('[identity_store] SecureIdentityStore.write() TIMEOUT');
           throw TimeoutException('SecureStorage write timeout');
         },
@@ -238,9 +246,9 @@ class SecureIdentityStore implements IdentityStore {
   Future<void> delete() async {
     debugPrint('[identity_store] SecureIdentityStore.delete() starting');
     try {
-      await _storage.delete(key: _key).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
+      await _waitForKeychain(
+        _storage.delete(key: _key),
+        () {
           debugPrint('[identity_store] SecureIdentityStore.delete() TIMEOUT');
           throw TimeoutException('SecureStorage delete timeout');
         },

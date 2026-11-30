@@ -1,3 +1,5 @@
+import '../config/build_flags.dart';
+import '../sound/stereo_pcm.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
@@ -8,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:flutter/services.dart';
 
 import 'webrtc_config.dart';
+import 'live_audio_sender.dart';
 
 /// Callback for ICE candidates to send to remote peer.
 typedef OnIceCandidate = void Function(Map<String, dynamic> candidate);
@@ -52,7 +55,187 @@ class MonitorWebRtcSession {
   bool get dual => mediaType == 'audio_dual_video';
   List<String> _pair = [];
   bool get canWatchBoth => _pair.length == 2;
+  bool _frontFacing = false;
+  MediaStreamTrack? trackForFacing(String camera) {
+    if (dual && camera == 'front')
+      return _frontStream?.getVideoTracks().firstOrNull;
+    if ((camera == 'front') != _frontFacing) return null;
+    return (_switchedVideo ?? _localStream)?.getVideoTracks().firstOrNull;
+  }
+
+  static const _resolution = MethodChannel('cribcall/camera_resolution');
+  final _resolutionModes = <String, String>{};
+  final _resolutionCameras = <String, String>{};
+
+  Future<void> _configureVideo(RTCRtpSender sender, String mode) async {
+    final params = sender.parameters;
+    final encodings = params.encodings;
+    if (encodings == null || encodings.isEmpty)
+      throw StateError('Video encoder is starting');
+    final fixed = mode != 'auto';
+    var bitrate = _config.maxBitrateBps ~/ (dual ? 2 : 1);
+    if (fixed) {
+      final dimensions = mode.split('x').map(int.parse).toList();
+      // Allow about 0.2 bits per pixel per frame at 15 fps for a fixed size.
+      bitrate = (dimensions[0] * dimensions[1] * 3).clamp(bitrate, 100000000);
+    }
+    for (final encoding in encodings) {
+      encoding.maxBitrate = bitrate;
+      encoding.maxFramerate = 15;
+      encoding.scaleResolutionDownBy = 1;
+    }
+    params.degradationPreference = fixed
+        ? RTCDegradationPreference.MAINTAIN_RESOLUTION
+        : RTCDegradationPreference.BALANCED;
+    if (!await sender.setParameters(params))
+      throw StateError('Encoder rejected this resolution policy');
+  }
+
+  Future<Map<String, dynamic>> cameraResolution(
+    String trackId,
+    String? cameraId,
+    String? mode,
+  ) async {
+    if (!Platform.isAndroid || _disposed || !_answerApplied)
+      throw StateError('Video is not connected');
+    final senders = await _peerConnection!.getSenders();
+    final sender = senders
+        .where((s) => s.track?.id == trackId && s.track?.kind == 'video')
+        .firstOrNull;
+    if (sender == null) throw StateError('Camera feed has changed');
+    final other = senders
+        .where((s) => s.track?.kind == 'video' && s.track?.id != trackId)
+        .firstOrNull;
+    final stats = await sender.getStats();
+    final outbound = stats
+        .where(
+          (s) =>
+              s.type == 'outbound-rtp' &&
+              s.values['kind'] != 'audio' &&
+              s.values['codecId'] != null,
+        )
+        .firstOrNull;
+    final codec =
+        stats
+            .where((s) => s.id == outbound?.values['codecId'])
+            .firstOrNull
+            ?.values['mimeType'] ??
+        'video/${sender.parameters.codecs?.firstOrNull?.name}';
+    final args = {
+      'track': trackId,
+      'otherTrack': other?.track?.id,
+      'codec': codec,
+    };
+    final formats = await _resolution.invokeMapMethod<String, dynamic>(
+      'formats',
+      args,
+    );
+    if (formats == null || _disposed) throw StateError('Camera feed has ended');
+    final previous = _resolutionModes[trackId] ?? 'auto';
+    if (mode == null) return {...formats, 'selected': previous};
+    if (cameraId != formats['cameraId'])
+      throw StateError('Camera lens has changed');
+    if (mode != 'auto' && !(formats['sizes'] as List).contains(mode))
+      throw StateError('Size unavailable on this camera');
+    if (mode != previous) {
+      final restoreSize = formats['capture'];
+      final autoSize = dual ? '640x480' : '1280x720';
+      // Auto returns to the actual startup size if the camera chose a nearby format.
+      final target = mode == 'auto' ? _autoSizes[trackId] ?? autoSize : mode;
+      if (previous == 'auto') _autoSizes[trackId] = restoreSize as String;
+      try {
+        await _configureVideo(sender, mode);
+        await _resolution.invokeMethod('resize', {
+          ...args,
+          'cameraId': cameraId,
+          'size': target,
+          'auto': mode == 'auto',
+        });
+      } catch (_) {
+        if (!_disposed) await _configureVideo(sender, previous);
+        rethrow;
+      }
+      _resolutionModes[trackId] = mode;
+      _resolutionCameras[trackId] = cameraId!;
+    }
+    return {...formats, 'selected': mode};
+  }
+
+  final _autoSizes = <String, String>{};
+
+  static const _light = MethodChannel('cribcall/camera_light');
+  int _rearLevel = 0;
+  bool _screenUsed = false;
+  Future<Map<String,dynamic>> cameraLight(String trackId,int? level) async {
+    if ((!Platform.isAndroid && !Platform.isIOS) || _disposed || _switching) throw StateError('Camera lighting requires an active mobile camera.');
+    final front = trackForFacing('front')?.id == trackId;
+    if (!front && trackForFacing('rear')?.id != trackId) throw StateError('Camera is no longer streaming.');
+    if (front && level != null && level > 0) _screenUsed = true;
+    final result = await _light.invokeMapMethod<String,dynamic>(front ? 'screen' : 'torch',
+        {'session':sessionId,'track':trackId,'level':level});
+    if (!front && level != null) _rearLevel = level;
+    return {...?result,'front':front,'level':result?['level'] ?? _rearLevel};
+  }
+  Future<void> _clearScreen() async {
+    if (!_screenUsed) return;
+    _screenUsed = false;
+    await _light.invokeMethod<void>('clear',{'session':sessionId});
+  }
+
+  static const _iosCamera = MethodChannel('cribcall/ios_camera');
+  static const _iosMonitorVideo = MethodChannel('cribcall/monitor_video');
+  final _recordings = <String, ({MediaRecorder? recorder, String path, String track})>{};
+  Future<void> _recordingWork = Future.value();
+
+  Future<String> recordCamera(String trackId, bool start) {
+    final work = _recordingWork.then((_) async {
+      if (_disposed || (!Platform.isAndroid && !Platform.isIOS)) throw StateError('Recording requires a live mobile camera.');
+      final current = _recordings[trackId];
+      if (start && current != null) return current.path;
+      if (!start) {
+        if (current == null) throw StateError('This camera is not recording.');
+        _recordings.remove(trackId);
+        await _finishRecording(current);
+        return current.path;
+      }
+      final track = [trackForFacing('rear'), trackForFacing('front')]
+          .whereType<MediaStreamTrack>().where((t) => t.id == trackId).firstOrNull;
+      if (track == null) throw StateError('Camera feed changed. Reopen the wall.');
+      final movies = await const MethodChannel('cribcall/device_info').invokeMethod<String>('moviesDirectory');
+      if (movies == null) throw StateError('Movies folder unavailable.');
+      final directory = await Directory('$movies/CribCall').create(recursive:true);
+      final path = '${directory.path}/camera-${DateTime.now().microsecondsSinceEpoch}.mp4';
+      final recorder = Platform.isAndroid ? MediaRecorder() : null;
+      if (recorder != null) {
+        await recorder.start(path, videoTrack: track);
+      } else {
+        await _iosCamera.invokeMethod<void>('startRecording', {'track': trackId, 'path': path});
+      }
+      _recordings[trackId] = (recorder: recorder, path: path, track: trackId);
+      return path;
+    });
+    _recordingWork = work.then<void>((_) {},onError:(Object _) {});
+    return work;
+  }
+
+  Future<void> _finishRecording(({MediaRecorder? recorder, String path, String track}) recording) async {
+    if (Platform.isIOS) {
+      await _iosCamera.invokeMethod<void>('stopRecording', {'track': recording.track});
+      return;
+    }
+    try {
+      await recording.recorder!.stop();
+    } on PlatformException catch (error) {
+      // flutter_webrtc also tries to insert the deprecated MediaStore DATA
+      // column after stopping the encoder. Scoped storage rejects this step.
+      if (!(error.message ?? '').contains('Mutation of _data is not allowed')) rethrow;
+    }
+    await const MethodChannel('cribcall/device_info').invokeMethod<void>(
+      'indexRecording', {'path':recording.path});
+  }
+
   MediaStream? _frontStream;
+  bool _viewerAcceptsStereo = false;
   RTCDataChannel? _audioDataChannel;
   StreamSubscription<Uint8List>? _audioSubscription;
   bool _disposed = false;
@@ -67,7 +250,7 @@ class MonitorWebRtcSession {
 
   /// Whether using data channel for audio (Android).
   bool get usesDataChannelAudio =>
-      !kIsWeb && Platform.isAndroid && audioDataProvider != null;
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS) && audioDataProvider != null;
 
   /// Initialize the peer connection and capture local media.
   Future<void> initialize() async {
@@ -148,6 +331,9 @@ class MonitorWebRtcSession {
       return;
     }
     _audioDataChannel = channel;
+    channel.onMessage = (message) {
+      if (!message.isBinary && message.text == StereoPcm.request) _viewerAcceptsStereo = true;
+    };
     channel.onDataChannelState = (state) {
       _log('Audio data channel state: $state');
     };
@@ -167,30 +353,36 @@ class MonitorWebRtcSession {
     _log('Starting audio data stream');
 
     int packetCount = 0;
-    bool sending = false;
+    final channel = _audioDataChannel!;
+    final sender = LiveAudioSender(channel);
+    bool readingDirection = false;
     _audioSubscription?.cancel();
     _audioSubscription = audioDataProvider!().listen(
       (data) async {
-        final channel = _audioDataChannel;
-        if (_disposed ||
-            sending ||
-            channel == null ||
-            channel.state != RTCDataChannelState.RTCDataChannelOpen) {
-          return;
-        }
-        // 3,200 bytes is 100 ms of 16 kHz mono PCM.
-        if ((channel.bufferedAmount ?? 0) + data.length > 3200) return;
-        sending = true;
+        if (_disposed) return;
         try {
-          await channel.send(RTCDataChannelMessage.fromBinary(data));
+          final stereo = StereoPcm.matches(data);
+          final outgoing = stereo && !_viewerAcceptsStereo ? StereoPcm.channel(StereoPcm.payload(data), 1) : data;
+          if (!await sender.send(outgoing) || _disposed) return;
           packetCount++;
           if (packetCount == 1 || packetCount % 100 == 0) {
-            _log('Sent audio packet #$packetCount (${data.length} bytes)');
+            _log('Sent audio packet #$packetCount (${outgoing.length} bytes, dropped=${sender.droppedPackets})');
+          }
+          if (kSoundDirectionEnabled && Platform.isAndroid && !(stereo && _viewerAcceptsStereo) &&
+              packetCount % 15 == 0 && !readingDirection) {
+            readingDirection = true;
+            try {
+              final direction = await const MethodChannel('cribcall/device_info')
+                  .invokeMethod<String>('getSoundDirection');
+              if (direction != null && !_disposed) {
+                await channel.send(RTCDataChannelMessage('direction/$direction'));
+              }
+            } finally {
+              readingDirection = false;
+            }
           }
         } catch (e) {
           _log('Error sending audio data: $e');
-        } finally {
-          sending = false;
         }
       },
       onError: (e) => _log('Audio data stream error: $e'),
@@ -201,7 +393,11 @@ class MonitorWebRtcSession {
   Future<void> _captureLocalMedia() async {
     _log('Capturing local media: $mediaType');
 
-    if (Platform.isAndroid && mediaType != 'audio') {
+    if (Platform.isIOS && mediaType != 'audio') {
+      await _iosMonitorVideo.invokeMethod<void>('start', sessionId);
+      if (_disposed) return;
+    }
+    if ((Platform.isAndroid || Platform.isIOS) && mediaType != 'audio') {
       try {
         _pair =
             await const MethodChannel(
@@ -223,13 +419,17 @@ class MonitorWebRtcSession {
             }
           : false,
       'video': dual
-          ? _cameraConstraints(_pair.first, 'environment')
+          ? _dualCameraConstraints(_pair.first, 'environment')
           : mediaType == 'audio_video'
           ? _videoConstraints
           : false,
     };
 
     try {
+      if (dual && Platform.isIOS) {
+        await _captureIOSPair();
+        return;
+      }
       final stream = await navigator.mediaDevices.getUserMedia(constraints);
       if (_disposed) {
         await _releaseMedia(stream);
@@ -257,7 +457,7 @@ class MonitorWebRtcSession {
       if (dual && !_disposed) {
         final front = await navigator.mediaDevices.getUserMedia({
           'audio': false,
-          'video': _cameraConstraints(_pair.last, 'user'),
+          'video': _dualCameraConstraints(_pair.last, 'user'),
         });
         if (_disposed) {
           await _releaseMedia(front);
@@ -272,8 +472,38 @@ class MonitorWebRtcSession {
     }
   }
 
-  Map<String, dynamic> _cameraConstraints(String id, String facing) => {
+  Future<void> _captureIOSPair() async {
+    final rear = await createLocalMediaStream('rear');
+    MediaStream? front;
+    var transferred = false;
+    try {
+      front = await createLocalMediaStream('front');
+      await _iosCamera.invokeMethod<void>('startPair', {
+        'devices': _pair,
+        'streams': [rear.id, front.id],
+      });
+      await rear.getMediaTracks();
+      await front.getMediaTracks();
+      if (_disposed) return;
+      transferred = true;
+      _localStream = rear;
+      _frontStream = front;
+      _videoSender = await _peerConnection!.addTrack(rear.getVideoTracks().single, rear);
+      if (!_disposed) {
+        await _peerConnection!.addTrack(front.getVideoTracks().single, front);
+      }
+    } finally {
+      if (!transferred) {
+        await _releaseMedia(rear);
+        if (front != null) await _releaseMedia(front);
+      }
+    }
+  }
+
+  Map<String, dynamic> _dualCameraConstraints(String id, String facing) => {
     ..._videoConstraints,
+    'width': 640,
+    'height': 480,
     'facingMode': facing,
     'optional': [
       {'sourceId': id},
@@ -282,8 +512,8 @@ class MonitorWebRtcSession {
 
   static const _videoConstraints = {
     'facingMode': 'environment',
-    'width': 640,
-    'height': 480,
+    'width': 1280,
+    'height': 720,
     'frameRate': 15,
   };
 
@@ -303,7 +533,13 @@ class MonitorWebRtcSession {
     MediaStream? candidate;
     try {
       if (Platform.isAndroid || Platform.isIOS) {
+        await _clearScreen();
+        if (Platform.isAndroid && (_resolutionModes[track.id] ?? 'auto') != 'auto') {
+          await cameraResolution(track.id!, _resolutionCameras[track.id], 'auto');
+        }
         await Helper.switchCamera(track);
+        _rearLevel = 0;
+        _frontFacing = !_frontFacing;
         return !_disposed;
       }
       final current = _cameras.indexWhere(
@@ -381,17 +617,8 @@ class MonitorWebRtcSession {
         (s) => s.track?.kind == 'video',
       );
       for (final sender in senders) {
-        if (_disposed || sender.parameters.encodings?.isNotEmpty != true) {
-          return;
-        }
-        final params = sender.parameters;
-        for (final encoding in params.encodings ?? <RTCRtpEncoding>[]) {
-          encoding.maxBitrate = _config.maxBitrateBps ~/ (dual ? 2 : 1);
-          encoding.maxFramerate = 15;
-        }
-        params.degradationPreference = RTCDegradationPreference.BALANCED;
-        final applied = await sender.setParameters(params);
-        _log('Video bitrate cap applied: $applied');
+        if (_disposed) return;
+        await _configureVideo(sender, 'auto');
       }
     } catch (e) {
       _log('Using default video congestion control: $e');
@@ -420,8 +647,22 @@ class MonitorWebRtcSession {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    if (Platform.isIOS && mediaType != 'audio') {
+      try {
+        await _iosMonitorVideo.invokeMethod<void>('stop', sessionId);
+      } catch (error) {
+        _log('Could not restore Auto-Lock: $error');
+      }
+    }
+    try { await _clearScreen(); } catch (error) { _log("Screen light cleanup: $error"); }
 
     _log('Disposing monitor WebRTC session');
+
+    await _recordingWork;
+    for (final recording in _recordings.values) {
+      try { await _finishRecording(recording); } catch (e) { _log('Could not finalize recording: $e'); }
+    }
+    _recordings.clear();
 
     // Stop audio data subscription
     final cancelAudio = _audioSubscription?.cancel();

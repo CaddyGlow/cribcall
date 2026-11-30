@@ -1,3 +1,4 @@
+import '../domain/sound_trigger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -39,6 +40,7 @@ typedef NoiseSubscribeHandler =
       NotificationType? notificationType,
       String? fcmToken,
       String? webhookUrl,
+      SoundTrigger? soundTrigger,
       int? threshold,
       int? cooldownSeconds,
       AutoStreamType? autoStreamType,
@@ -594,6 +596,7 @@ class ControlServer {
       'deviceId',
       'pairingId',
       'subscriptionId',
+      'soundTrigger',
       'threshold',
       'cooldownSeconds',
       'autoStreamType',
@@ -621,6 +624,7 @@ class ControlServer {
     final fcmToken = body['fcmToken'];
     final platform = body['platform'];
     final leaseSeconds = body['leaseSeconds'];
+    final soundTrigger = SoundTrigger.tryParse(body['soundTrigger']);
     final threshold = body['threshold'];
     final cooldownSeconds = body['cooldownSeconds'];
     final autoStreamTypeName = body['autoStreamType'];
@@ -699,6 +703,14 @@ class ControlServer {
       return;
     }
 
+    if (body.containsKey('soundTrigger') && soundTrigger == null) {
+      _writeCanonicalJson(request.response, HttpStatus.badRequest, {
+        'error': 'invalid_sound_trigger',
+        'message': 'soundTrigger requires a mode and finite manualDb and marginDb numbers',
+      });
+      return;
+    }
+
     if (threshold != null && threshold is! int) {
       _writeCanonicalJson(request.response, HttpStatus.badRequest, {
         'error': 'invalid_threshold',
@@ -752,6 +764,7 @@ class ControlServer {
         notificationType: notificationType,
         fcmToken: fcmToken as String?,
         webhookUrl: webhookUrl as String?,
+        soundTrigger: soundTrigger,
         threshold: threshold as int?,
         cooldownSeconds: cooldownSeconds as int?,
         autoStreamType: autoStreamType,

@@ -46,7 +46,16 @@ class NotificationService extends BaseManagedService {
     const linuxSettings = LinuxInitializationSettings(
       defaultActionName: _linuxDefaultActionName,
     );
-    const initSettings = InitializationSettings(
+    final initSettings = InitializationSettings(
+      iOS: DarwinInitializationSettings(
+        notificationCategories: [
+          DarwinNotificationCategory(_pairingChannelId, actions: [
+            DarwinNotificationAction.plain(actionAccept, 'Accept', options: {DarwinNotificationActionOption.foreground, DarwinNotificationActionOption.authenticationRequired}),
+            DarwinNotificationAction.plain(actionDeny, 'Deny', options: {DarwinNotificationActionOption.foreground}),
+          ]),
+        ],
+      ),
+      macOS: const DarwinInitializationSettings(),
       android: androidSettings,
       linux: linuxSettings,
     );
@@ -106,6 +115,7 @@ class NotificationService extends BaseManagedService {
   Future<void> showNoiseAlert({
     required String monitorName,
     required int peakLevel,
+    String? label,
   }) async {
     if (state != ServiceLifecycleState.running) {
       await start();
@@ -129,6 +139,8 @@ class NotificationService extends BaseManagedService {
     );
 
     const details = NotificationDetails(
+      iOS: DarwinNotificationDetails(),
+      macOS: DarwinNotificationDetails(),
       android: androidDetails,
       linux: linuxDetails,
     );
@@ -138,7 +150,7 @@ class NotificationService extends BaseManagedService {
 
     await _plugin.show(
       notificationId,
-      'Noise Detected',
+      label ?? 'Noise Detected',
       monitorName,
       details,
     );
@@ -202,6 +214,7 @@ class NotificationService extends BaseManagedService {
     );
 
     const details = NotificationDetails(
+      iOS: DarwinNotificationDetails(categoryIdentifier: _pairingChannelId),
       android: androidDetails,
       linux: linuxDetails,
     );

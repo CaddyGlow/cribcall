@@ -5,6 +5,9 @@ const String kTransportHttpWs = 'http-ws';
 
 const String kDefaultControlTransport = kTransportHttpWs;
 
+/// Enables the experimental monitor and viewer sound direction estimators.
+const kSoundDirectionEnabled = bool.fromEnvironment('CRIBCALL_SOUND_DIRECTION');
+
 // FCM Cloud Function URL - configure per environment.
 // Override at build time with: --dart-define=FCM_FUNCTION_URL=https://...
 const String kFcmCloudFunctionUrl = String.fromEnvironment(

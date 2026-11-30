@@ -1,263 +1,140 @@
 import AVFoundation
 import Flutter
-import os.log
 
-/// Audio capture service using AVAudioEngine.
-/// Captures microphone audio at 16kHz mono 16-bit PCM (matching Android).
-class AudioCaptureService: NSObject {
-    static let shared = AudioCaptureService()
+/// Captures on a single tap so sound detection and live streaming share the microphone.
+final class AudioCaptureService: NSObject {
+  static let shared = AudioCaptureService()
+  private var engine: AVAudioEngine?
+  private var requested = false
+  private var generation = 0
+  private var eventSink: FlutterEventSink?
+  private var interruption: NSObjectProtocol?
+  private var configurationChange: NSObjectProtocol?
 
-    private let log = OSLog(subsystem: "com.cribcall.cribcall", category: "audio_capture")
+  func hasPermission() -> Bool {
+    AVAudioSession.sharedInstance().recordPermission == .granted
+  }
 
-    private var audioEngine: AVAudioEngine?
-    private var isCapturing = false
-    private var eventSink: FlutterEventSink?
-    private var packetCount = 0
-
-    // Audio format: 16kHz mono 16-bit signed integer (matching Android)
-    private let targetSampleRate: Double = 16000
-    private let targetChannels: AVAudioChannelCount = 1
-
-    // mDNS advertisement (passed from Dart, used for foreground-like behavior)
-    private var mdnsAdvertisement: [String: Any]?
-
-    private override init() {
-        super.init()
+  func requestPermission(completion: @escaping (Bool) -> Void) {
+    AVAudioSession.sharedInstance().requestRecordPermission { granted in
+      DispatchQueue.main.async { completion(granted) }
     }
+  }
 
-    // MARK: - Permission Handling
-
-    func hasPermission() -> Bool {
-        return AVAudioSession.sharedInstance().recordPermission == .granted
+  func start() throws {
+    guard !requested else { return }
+    try startEngine()
+    requested = true
+    interruption = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+    ) { [weak self] note in
+      guard let self = self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+      if type == AVAudioSession.InterruptionType.began.rawValue {
+        self.releaseEngine()
+      } else if let raw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume) {
+        self.resume()
+      }
     }
+  }
 
-    func requestPermission(completion: @escaping (Bool) -> Void) {
-        AVAudioSession.sharedInstance().requestRecordPermission { granted in
-            DispatchQueue.main.async {
-                completion(granted)
-            }
-        }
+  private func resume() {
+    guard requested else { return }
+    releaseEngine()
+    do {
+      try startEngine()
+    } catch {
+      eventSink?(FlutterError(code: "audio_capture", message: error.localizedDescription, details: nil))
     }
+  }
 
-    // MARK: - Capture Control
+  private func startEngine() throws {
+    try AudioSessionManager.shared.configureForMonitoring()
+    do {
+      let engine = AVAudioEngine()
+      let input = engine.inputNode
+      let format = input.outputFormat(forBus: 0)
+      let channels = min(2, format.channelCount)
+      guard channels > 0, format.sampleRate > 0,
+            let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                       channels: channels, interleaved: true),
+            let converter = AVAudioConverter(from: format, to: target) else {
+        throw NSError(domain: "CribCall.Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "Microphone format unavailable."])
+      }
 
-    func start(mdnsParams: [String: Any]? = nil) {
-        if isCapturing {
-            os_log("Already capturing", log: log, type: .info)
-            return
-        }
-
-        mdnsAdvertisement = mdnsParams
-
-        os_log("Starting audio capture", log: log, type: .info)
-
-        do {
-            // Configure audio session
-            try AudioSessionManager.shared.configureForMonitoring()
-            AudioSessionManager.shared.setupInterruptionHandling()
-
-            // Create audio engine
-            audioEngine = AVAudioEngine()
-            guard let engine = audioEngine else {
-                os_log("Failed to create audio engine", log: log, type: .error)
-                return
-            }
-
-            let inputNode = engine.inputNode
-            let inputFormat = inputNode.outputFormat(forBus: 0)
-
-            os_log(
-                "Input format: sampleRate=%{public}.0f channels=%{public}d",
-                log: log,
-                type: .info,
-                inputFormat.sampleRate,
-                inputFormat.channelCount
-            )
-
-            // Create output format (16kHz mono)
-            guard let outputFormat = AVAudioFormat(
-                commonFormat: .pcmFormatInt16,
-                sampleRate: targetSampleRate,
-                channels: targetChannels,
-                interleaved: true
-            ) else {
-                os_log("Failed to create output format", log: log, type: .error)
-                return
-            }
-
-            // Create converter for sample rate conversion if needed
-            let converter = AVAudioConverter(from: inputFormat, to: outputFormat)
-
-            // Buffer size for 20ms at 16kHz = 320 samples
-            let bufferSize: AVAudioFrameCount = 320
-
-            // Install tap on input node
-            inputNode.installTap(
-                onBus: 0,
-                bufferSize: 1024,
-                format: inputFormat
-            ) { [weak self] buffer, time in
-                self?.processAudioBuffer(buffer, converter: converter, outputFormat: outputFormat)
-            }
-
-            // Start the engine
-            try engine.start()
-
-            isCapturing = true
-            packetCount = 0
-
-            os_log("Audio capture started", log: log, type: .info)
-
-        } catch {
-            os_log(
-                "Failed to start audio capture: %{public}@",
-                log: log,
-                type: .error,
-                error.localizedDescription
-            )
-            stop()
-        }
-    }
-
-    func stop() {
-        os_log("Stopping audio capture", log: log, type: .info)
-
-        isCapturing = false
-
-        if let engine = audioEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
-        audioEngine = nil
-        mdnsAdvertisement = nil
-
-        os_log("Audio capture stopped", log: log, type: .info)
-    }
-
-    // MARK: - Event Channel
-
-    func setEventSink(_ sink: FlutterEventSink?) {
-        eventSink = sink
-    }
-
-    // MARK: - Audio Processing
-
-    private func processAudioBuffer(
-        _ inputBuffer: AVAudioPCMBuffer,
-        converter: AVAudioConverter?,
-        outputFormat: AVAudioFormat
-    ) {
-        guard isCapturing, let sink = eventSink else { return }
-
-        // If no conversion needed (already at target format), send directly
-        guard let converter = converter else {
-            sendPCMBuffer(inputBuffer)
-            return
-        }
-
-        // Calculate output frame count based on sample rate ratio
-        let ratio = outputFormat.sampleRate / inputBuffer.format.sampleRate
-        let outputFrameCount = AVAudioFrameCount(Double(inputBuffer.frameLength) * ratio)
-
-        guard let outputBuffer = AVAudioPCMBuffer(
-            pcmFormat: outputFormat,
-            frameCapacity: outputFrameCount
-        ) else {
-            return
-        }
-
+      let current = generation
+      var pending = Data()
+      let packetBytes = 320 * Int(channels) * MemoryLayout<Int16>.size
+      input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        let frames = AVAudioFrameCount(ceil(Double(buffer.frameLength) * target.sampleRate / format.sampleRate))
+        guard frames > 0, let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: frames) else { return }
+        var supplied = false
         var error: NSError?
-        let inputBlock: AVAudioConverterInputBlock = { inNumPackets, outStatus in
-            outStatus.pointee = .haveData
-            return inputBuffer
+        let status = converter.convert(to: output, error: &error) { _, status in
+          if supplied {
+            status.pointee = .noDataNow
+            return nil
+          }
+          supplied = true
+          status.pointee = .haveData
+          return buffer
         }
-
-        let status = converter.convert(to: outputBuffer, error: &error, withInputFrom: inputBlock)
-
-        if status == .error {
-            if let error = error {
-                os_log(
-                    "Conversion error: %{public}@",
-                    log: log,
-                    type: .error,
-                    error.localizedDescription
-                )
-            }
-            return
+        guard status != .error, let bytes = output.audioBufferList.pointee.mBuffers.mData else { return }
+        pending.append(bytes.assumingMemoryBound(to: UInt8.self), count: Int(output.frameLength) * Int(channels) * 2)
+        while pending.count >= packetBytes {
+          var packet = channels == 2 ? Data([2]) : Data()
+          packet.append(contentsOf: pending.prefix(packetBytes))
+          pending.removeFirst(packetBytes)
+          DispatchQueue.main.async {
+            guard let self = self, self.generation == current else { return }
+            self.eventSink?(FlutterStandardTypedData(bytes: packet))
+          }
         }
-
-        sendPCMBuffer(outputBuffer)
+      }
+      self.engine = engine
+      try engine.start()
+      configurationChange = NotificationCenter.default.addObserver(
+        forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+      ) { [weak self] _ in
+        guard self?.generation == current else { return }
+        self?.resume()
+      }
+    } catch {
+      releaseEngine()
+      AudioSessionManager.shared.deactivate()
+      throw error
     }
+  }
 
-    private func sendPCMBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard let sink = eventSink else { return }
+  private func releaseEngine() {
+    if let observer = configurationChange { NotificationCenter.default.removeObserver(observer) }
+    configurationChange = nil
+    generation += 1
+    engine?.inputNode.removeTap(onBus: 0)
+    engine?.stop()
+    engine = nil
+  }
 
-        // Get the raw bytes from the buffer
-        guard let channelData = buffer.int16ChannelData else {
-            // Try to get float data and convert
-            if let floatData = buffer.floatChannelData {
-                let frameLength = Int(buffer.frameLength)
-                var int16Data = [Int16](repeating: 0, count: frameLength)
+  func stop() {
+    guard requested else { return }
+    requested = false
+    if let observer = interruption { NotificationCenter.default.removeObserver(observer) }
+    interruption = nil
+    releaseEngine()
+    AudioSessionManager.shared.deactivate()
+  }
 
-                for i in 0..<frameLength {
-                    // Convert float (-1.0 to 1.0) to Int16 (-32768 to 32767)
-                    let sample = floatData[0][i]
-                    let clamped = max(-1.0, min(1.0, sample))
-                    int16Data[i] = Int16(clamped * 32767)
-                }
-
-                let data = int16Data.withUnsafeBufferPointer { bufferPointer in
-                    Data(buffer: bufferPointer)
-                }
-
-                packetCount += 1
-                if packetCount == 1 || packetCount % 100 == 0 {
-                    os_log(
-                        "Audio packet #%{public}d (%{public}d bytes)",
-                        log: log,
-                        type: .info,
-                        packetCount,
-                        data.count
-                    )
-                }
-
-                DispatchQueue.main.async {
-                    sink(FlutterStandardTypedData(bytes: data))
-                }
-            }
-            return
-        }
-
-        let frameLength = Int(buffer.frameLength)
-        let data = Data(bytes: channelData[0], count: frameLength * 2) // 2 bytes per Int16
-
-        packetCount += 1
-        if packetCount == 1 || packetCount % 100 == 0 {
-            os_log(
-                "Audio packet #%{public}d (%{public}d bytes)",
-                log: log,
-                type: .info,
-                packetCount,
-                data.count
-            )
-        }
-
-        DispatchQueue.main.async {
-            sink(FlutterStandardTypedData(bytes: data))
-        }
-    }
+  func setEventSink(_ sink: FlutterEventSink?) { eventSink = sink }
 }
 
-// MARK: - Flutter Stream Handler
+final class AudioCaptureStreamHandler: NSObject, FlutterStreamHandler {
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    AudioCaptureService.shared.setEventSink(events)
+    return nil
+  }
 
-class AudioCaptureStreamHandler: NSObject, FlutterStreamHandler {
-    func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
-        AudioCaptureService.shared.setEventSink(events)
-        return nil
-    }
-
-    func onCancel(withArguments arguments: Any?) -> FlutterError? {
-        AudioCaptureService.shared.setEventSink(nil)
-        return nil
-    }
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    AudioCaptureService.shared.setEventSink(nil)
+    return nil
+  }
 }

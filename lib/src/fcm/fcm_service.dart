@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -14,12 +15,19 @@ class NoiseEventData {
     required this.monitorName,
     required this.timestamp,
     required this.peakLevel,
+    this.label,
   });
 
   final String remoteDeviceId;
   final String monitorName;
   final int timestamp;
   final int peakLevel;
+  final String? label;
+
+  // Face notifications on the original control protocol carry a zero peak
+  // and this label. Keep them visible without triggering sound auto-play.
+  bool get isFaceSighting => peakLevel == 0 &&
+      (label == 'Motion detected' || label == 'Face detected' || (label?.startsWith('Face detected · ') ?? false));
 
   /// Unique ID for deduplication: "{remoteDeviceId}-{timestamp}"
   String get eventId => '$remoteDeviceId-$timestamp';
@@ -38,7 +46,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   // Show local notification for noise events
   final data = message.data;
   final type = data['type'] as String?;
-  if (type == 'NOISE_EVENT') {
+  if (type == 'NOISE_EVENT' && !(Platform.isIOS && message.notification != null)) {
     final monitorName = data['monitorName'] as String? ?? 'Monitor';
     final peakLevel = int.tryParse(data['peakLevel']?.toString() ?? '') ?? 0;
 
@@ -83,11 +91,12 @@ class FcmService extends BaseManagedService {
     );
 
     // Get initial token
-    _currentToken = await _messaging!.getToken();
-    developer.log('FCM token: $_currentToken', name: 'fcm_service');
-
-    // Listen for token refresh
+    // APNs may finish registration after Firebase initialization on a new install.
     _tokenRefreshSubscription = _messaging!.onTokenRefresh.listen(_handleTokenRefresh);
+    if (!Platform.isIOS || await _messaging!.getAPNSToken() != null) {
+      _currentToken = await _messaging!.getToken();
+    }
+    developer.log('FCM token: $_currentToken', name: 'fcm_service');
 
     // Set up message handlers
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);

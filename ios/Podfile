@@ -29,6 +29,9 @@ flutter_ios_podfile_setup
 
 target 'Runner' do
   use_frameworks!
+  pod 'OpenCV-Dynamic-Framework', '4.10.0.1'
+  pod 'CribCallONNXRuntime', :podspec => 'CribCallONNXRuntime.podspec'
+  pod 'TensorFlowLiteSwift', '2.17.0'
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
   

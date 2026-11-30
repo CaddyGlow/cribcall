@@ -19,6 +19,7 @@ class PairingSessionState {
     required this.pairingKey,
     required this.expiresAt,
     required this.advertisement,
+    this.knownIps = const [],
   });
 
   final String sessionId;
@@ -28,6 +29,7 @@ class PairingSessionState {
   final List<int> pairingKey;
   final DateTime expiresAt;
   final MdnsAdvertisement advertisement;
+  final List<String> knownIps;
 
   bool get expired => DateTime.now().isAfter(expiresAt);
 }
@@ -53,10 +55,11 @@ class PairingController extends Notifier<PairingSessionState?> {
   /// it matches the code shown on the monitor.
   Future<({String? comparisonCode, String? error})> initiatePairing({
     required MdnsAdvertisement advertisement,
+    Iterable<String> alternateHosts = const [],
     required DeviceIdentity listenerIdentity,
     required String listenerName,
   }) async {
-    final ip = advertisement.ip;
+    final ip = advertisement.mdnsHostname ?? advertisement.ip;
     if (ip == null) {
       _logPairing('initiatePairing failed: monitor IP is null');
       return (comparisonCode: null, error: 'Monitor IP address unknown');
@@ -74,15 +77,19 @@ class PairingController extends Notifier<PairingSessionState?> {
       final needsUnpinned = advertisement.certFingerprint.isEmpty;
       _logPairing('Calling POST /pair/init... (allowUnpinned=$needsUnpinned)');
 
-      _pairingClient = PairingClient();
-      final result = await _pairingClient!.initPairing(
+      _pairingClient?.close();
+      final client = _pairingClient = PairingClient();
+      final result = await client.initPairing(
         host: ip,
+        alternateHosts: [if (advertisement.ip != null) advertisement.ip!, ...alternateHosts],
         port: advertisement.pairingPort,
         expectedFingerprint: advertisement.certFingerprint,
         listenerIdentity: listenerIdentity,
         listenerName: listenerName,
         allowUnpinned: needsUnpinned,
       );
+
+      if (_pairingClient != client) return (comparisonCode: null, error: 'Pairing cancelled');
 
       // Store session state
       state = PairingSessionState(
@@ -91,6 +98,8 @@ class PairingController extends Notifier<PairingSessionState?> {
         pairingKey: result.pairingKey,
         expiresAt: result.expiresAt,
         advertisement: advertisement,
+        knownIps: {if (advertisement.ip != null && advertisement.ip != advertisement.mdnsHostname)
+          advertisement.ip!, ...alternateHosts}.toList(),
       );
 
       _logPairing(
@@ -126,7 +135,7 @@ class PairingController extends Notifier<PairingSessionState?> {
       return 'Session expired';
     }
 
-    final ip = current.advertisement.ip;
+    final ip = _pairingClient?.connectedHost ?? current.advertisement.ip;
     if (ip == null) {
       _logPairing('confirmPairing failed: monitor IP is null');
       return 'Monitor IP address unknown';
@@ -149,6 +158,7 @@ class PairingController extends Notifier<PairingSessionState?> {
         allowUnpinned: current.advertisement.certFingerprint.isEmpty,
       );
 
+      if (_pairingClient != client || !identical(state, current)) return 'Pairing cancelled';
       if (!response.accepted) {
         state = null;
         _logPairing('Pairing rejected: ${response.reason}');
@@ -167,6 +177,8 @@ class PairingController extends Notifier<PairingSessionState?> {
         MonitorQrPayload(
           remoteDeviceId: response.remoteDeviceId ?? current.advertisement.remoteDeviceId,
           monitorName: response.monitorName ?? current.advertisement.monitorName,
+          mdnsHostname: current.advertisement.mdnsHostname,
+          ips: current.knownIps,
           certFingerprint: response.certFingerprint ??
               current.advertisement.certFingerprint,
           service: QrServiceInfo(
@@ -207,24 +219,25 @@ class PairingController extends Notifier<PairingSessionState?> {
       return 'No pairing token in QR code';
     }
 
-    final ip = payload.ips?.firstOrNull;
-    if (ip == null) {
-      _logPairing('pairWithToken failed: no IP in payload');
-      return 'No IP address in QR code';
+    final hosts = payload.pairingHosts;
+    if (hosts.isEmpty) {
+      return 'No monitor address in QR code';
     }
 
     _logPairing(
       'Token pairing to:\n'
       '  remoteDeviceId=${payload.remoteDeviceId}\n'
       '  name=${payload.monitorName}\n'
-      '  ip=$ip:${payload.service.pairingPort}\n'
+      '  addresses=${hosts.join(', ')} port=${payload.service.pairingPort}\n'
       '  fingerprint=${shortFingerprint(payload.certFingerprint)}',
     );
 
+    _pairingClient?.close();
+    final client = _pairingClient = PairingClient();
     try {
-      _pairingClient = PairingClient();
-      final response = await _pairingClient!.pairWithToken(
-        host: ip,
+      final response = await client.pairWithToken(
+        host: hosts.first,
+        alternateHosts: hosts.skip(1),
         port: payload.service.pairingPort,
         expectedFingerprint: payload.certFingerprint,
         pairingToken: token,
@@ -232,6 +245,7 @@ class PairingController extends Notifier<PairingSessionState?> {
         listenerName: listenerName,
       );
 
+      if (_pairingClient != client) return 'Pairing cancelled';
       if (!response.accepted) {
         _logPairing('Token pairing rejected: ${response.reason}');
         return response.reason ?? 'Pairing rejected';
@@ -252,9 +266,10 @@ class PairingController extends Notifier<PairingSessionState?> {
           certFingerprint:
               response.certFingerprint ?? payload.certFingerprint,
           service: payload.service,
+          mdnsHostname: payload.mdnsHostname,
           ips: payload.ips,
         ),
-        lastKnownIp: ip,
+        lastKnownIp: client.connectedHost,
         certificateDer: response.certificateDer,
       );
 
@@ -264,8 +279,8 @@ class PairingController extends Notifier<PairingSessionState?> {
       _logPairing('pairWithToken error: $e\n$stack');
       return 'Connection error: $e';
     } finally {
-      _pairingClient?.close();
-      _pairingClient = null;
+      client.close();
+      if (_pairingClient == client) _pairingClient = null;
     }
   }
 

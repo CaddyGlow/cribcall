@@ -1,3 +1,5 @@
+import '../config/build_flags.dart';
+import '../sound/stereo_pcm.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
 
@@ -27,6 +29,7 @@ class WebRtcSession {
     required this.onRemoteStream,
     this.onConnectionState,
     this.onAudioData,
+    this.onDirection,
     WebRtcConfig? config,
   }) : _config = config ?? const WebRtcConfig();
 
@@ -34,6 +37,7 @@ class WebRtcSession {
   final OnIceCandidate onIceCandidate;
   final OnRemoteStream onRemoteStream;
   final OnConnectionState? onConnectionState;
+  final void Function(String)? onDirection;
   final OnAudioData? onAudioData;
   final WebRtcConfig _config;
 
@@ -133,15 +137,30 @@ class WebRtcSession {
 
     _audioDataChannel!.onMessage = (message) {
       if (_disposed) return;
+      if (kSoundDirectionEnabled && !message.isBinary &&
+          const {
+            'direction/top',
+            'direction/bottom',
+            'direction/uncertain',
+          }.contains(message.text)) {
+        onDirection?.call(message.text.substring(10));
+      }
       if (message.isBinary) {
         _receivedPackets++;
+        if (_receivedPackets == 1 || (_receivedPackets % 100 == 0 && !StereoPcm.matches(message.binary))) {
+          _audioDataChannel?.send(RTCDataChannelMessage(StereoPcm.request)).catchError((Object error) { _log('Stereo request failed: $error'); });
+        }
         if (_receivedPackets == 1 || _receivedPackets % 100 == 0) {
-          _log('Received audio packet #$_receivedPackets (${message.binary.length} bytes), onAudioData=${onAudioData != null}');
+          _log(
+            'Received audio packet #$_receivedPackets (${message.binary.length} bytes), onAudioData=${onAudioData != null}',
+          );
         }
         if (onAudioData != null) {
           onAudioData!(message.binary);
         } else if (_receivedPackets == 1) {
-          _log('WARNING: onAudioData callback is null, audio will not be forwarded');
+          _log(
+            'WARNING: onAudioData callback is null, audio will not be forwarded',
+          );
         }
       }
     };

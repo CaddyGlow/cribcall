@@ -54,6 +54,30 @@ void main() {
     expect(() => parseMonitorQrPayload('[]'), throwsA(isA<FormatException>()));
   });
 
+  test(
+    'uses the resolved local hostname and retains IP fallback for older QR codes',
+    () {
+      final fields = jsonDecode(payloadJson) as Map<String, dynamic>;
+      fields['ips'] = ['192.0.2.1'];
+      for (final host in [
+        null,
+        'other.example',
+        'bad/name.local',
+        'a..local',
+        42,
+      ]) {
+        fields['mdnsHostname'] = host;
+        expect(parseMonitorQrPayload(jsonEncode(fields)).pairingHosts, [
+          '192.0.2.1',
+        ]);
+      }
+      fields['mdnsHostname'] = 'Android_WLGFFYO7.local.';
+      final payload = parseMonitorQrPayload(jsonEncode(fields));
+      expect(payload.pairingHosts, ['Android_WLGFFYO7.local', '192.0.2.1']);
+      expect(payload.toJson()['mdnsHostname'], 'Android_WLGFFYO7.local');
+    },
+  );
+
   test('enforces payload type when parsing string', () {
     final wrongTypePayload = jsonEncode({
       'type': 'wrong',

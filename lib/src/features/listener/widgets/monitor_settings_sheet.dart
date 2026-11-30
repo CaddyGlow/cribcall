@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/models.dart';
+import 'detection_limit_control.dart';
 import '../../../state/app_state.dart';
 import '../../../state/connected_monitor_settings.dart';
 import '../../../theme.dart';
@@ -43,7 +44,10 @@ class MonitorSettingsSheet extends ConsumerWidget {
     final settings =
         settingsAsync.asData?.value.getOrDefault(remoteDeviceId) ??
         ConnectedMonitorSettings.withDefaults(remoteDeviceId);
-
+    final connection = ref.watch(controlClientProvider);
+    final quiet =
+        connection.remoteDeviceId == remoteDeviceId &&
+        connection.monitorSettings?.supportsQuietThresholds == true;
     return DraggableScrollableSheet(
       initialChildSize: 0.45,
       minChildSize: 0.3,
@@ -78,13 +82,13 @@ class MonitorSettingsSheet extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Settings for "$monitorName"',
+                          'Alerts · $monitorName',
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(fontWeight: FontWeight.w800),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Monitor-provided defaults with your overrides',
+                          'Notification and playback preferences on this viewer',
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: AppColors.muted),
                         ),
@@ -163,14 +167,14 @@ class MonitorSettingsSheet extends ConsumerWidget {
 
               // Noise preferences header
               Text(
-                'Noise detection overrides',
+                'Sound trigger',
                 style: Theme.of(
                   context,
                 ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 4),
               Text(
-                'Monitor defaults are shown; set overrides for this listener.',
+                'Choose when this viewer receives a sound alert.',
                 style: Theme.of(
                   context,
                 ).textTheme.bodySmall?.copyWith(color: AppColors.muted),
@@ -178,44 +182,72 @@ class MonitorSettingsSheet extends ConsumerWidget {
               const SizedBox(height: 12),
 
               // Threshold override
-              CcSettingsSlider.withOverride(
-                label: 'Sensitivity',
-                value: (settings.customThreshold ?? settings.baseThreshold)
-                    .toDouble(),
-                min: 10,
-                max: 100,
-                divisions: 18,
-                displayValue:
-                    '${settings.customThreshold ?? settings.baseThreshold}%',
-                baseValue: settings.baseThreshold.toDouble(),
-                baseDisplayValue: '${settings.baseThreshold}%',
-                hasOverride: settings.customThreshold != null,
-                onChanged: (value) async {
-                  await ref
-                      .read(connectedMonitorSettingsProvider.notifier)
-                      .setCustomThreshold(remoteDeviceId, value.round());
-                  await ref
-                      .read(controlClientProvider.notifier)
-                      .refreshNoiseSubscription();
-                },
-                onClear: () async {
-                  await ref
-                      .read(connectedMonitorSettingsProvider.notifier)
-                      .setCustomThreshold(remoteDeviceId, null);
-                  await ref
-                      .read(controlClientProvider.notifier)
-                      .refreshNoiseSubscription();
-                },
-              ),
+              if (quiet) ...[
+                DetectionLimitControl(
+                  supportsQuietThresholds: true,
+                  threshold: settings.effectiveThreshold,
+                  soundTrigger: settings.soundTrigger,
+                  onSetTrigger: (value) async {
+                    await ref
+                        .read(connectedMonitorSettingsProvider.notifier)
+                        .setSoundTrigger(remoteDeviceId, value);
+                    await ref
+                        .read(controlClientProvider.notifier)
+                        .refreshNoiseSubscription();
+                  },
+                  onSave: (_) async {},
+                ),
+                if (settings.soundTrigger != null ||
+                    settings.customThreshold != null)
+                  TextButton(
+                    onPressed: () async {
+                      await ref
+                          .read(connectedMonitorSettingsProvider.notifier)
+                          .setCustomThreshold(remoteDeviceId, null);
+                      await ref
+                          .read(controlClientProvider.notifier)
+                          .refreshNoiseSubscription();
+                    },
+                    child: const Text('Use monitor default'),
+                  ),
+              ] else
+                CcSettingsSlider.withOverride(
+                  label: 'Sensitivity',
+                  value: settings.effectiveThreshold.clamp(10, 100).toDouble(),
+                  min: 10,
+                  max: 100,
+                  divisions: 18,
+                  displayValue: '${settings.effectiveThreshold}%',
+                  baseValue: settings.baseThreshold.clamp(10, 100).toDouble(),
+                  baseDisplayValue: '${settings.baseThreshold}%',
+                  hasOverride: settings.customThreshold != null,
+                  onChanged: (value) async {
+                    await ref
+                        .read(connectedMonitorSettingsProvider.notifier)
+                        .setCustomThreshold(remoteDeviceId, value.round());
+                    await ref
+                        .read(controlClientProvider.notifier)
+                        .refreshNoiseSubscription();
+                  },
+                  onClear: () async {
+                    await ref
+                        .read(connectedMonitorSettingsProvider.notifier)
+                        .setCustomThreshold(remoteDeviceId, null);
+                    await ref
+                        .read(controlClientProvider.notifier)
+                        .refreshNoiseSubscription();
+                  },
+                ),
 
               const SizedBox(height: 12),
 
               // Cooldown override
               CcSettingsSlider.withOverride(
                 label: 'Cooldown',
-                value: (settings.customCooldownSeconds ??
-                        settings.baseCooldownSeconds)
-                    .toDouble(),
+                value:
+                    (settings.customCooldownSeconds ??
+                            settings.baseCooldownSeconds)
+                        .toDouble(),
                 min: 1,
                 max: 30,
                 divisions: 29,
@@ -351,4 +383,3 @@ class MonitorSettingsSheet extends ConsumerWidget {
     );
   }
 }
-

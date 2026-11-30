@@ -1,26 +1,47 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 /// Returns a list of local IPv4 addresses for the device.
-/// Excludes loopback addresses (127.x.x.x) and link-local addresses (169.254.x.x).
 Future<List<String>> getLocalIpAddresses() async {
-  final ips = <String>[];
   try {
     final interfaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
-    for (final interface in interfaces) {
-      for (final addr in interface.addresses) {
-        final ip = addr.address;
-        // Skip loopback and link-local addresses
-        if (ip.startsWith('127.') || ip.startsWith('169.254.')) {
-          continue;
-        }
-        ips.add(ip);
+    var preferred = const <String>[];
+    if (Platform.isIOS) {
+      try {
+        preferred =
+            await const MethodChannel(
+              'cribcall/device_info',
+            ).invokeListMethod<String>('pairingLanInterfaces') ??
+            const [];
+      } on PlatformException {
+        // Interface enumeration still supplies candidates if the path is unavailable.
+      } on MissingPluginException {
+        // Older platform builds do not provide interface preferences.
       }
     }
-  } catch (_) {
-    // Ignore errors - return empty list
+    return pairingIpAddresses({
+      for (final interface in interfaces)
+        interface.name: interface.addresses.map((address) => address.address),
+    }, preferred);
+  } on SocketException {
+    return [];
   }
-  return ips;
+}
+
+List<String> pairingIpAddresses(
+  Map<String, Iterable<String>> interfaces,
+  List<String> preferredInterfaces,
+) {
+  return {
+    for (final name in {...preferredInterfaces, ...interfaces.keys})
+      for (final ip in interfaces[name] ?? const <String>[])
+        if (!ip.startsWith('127.') &&
+            !ip.startsWith('169.254.') &&
+            ip != '0.0.0.0')
+          ip,
+  }.toList();
 }

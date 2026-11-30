@@ -331,6 +331,7 @@ class TrustedMonitor {
     this.serviceVersion = 1,
     this.transport = kTransportHttpWs,
     this.lastKnownIp,
+    this.mdnsHostname,
     this.knownIps,
     this.lastNoiseEpochMs,
     this.lastSeenEpochMs,
@@ -352,6 +353,15 @@ class TrustedMonitor {
 
   /// The last IP address where we successfully connected to this monitor.
   final String? lastKnownIp;
+  final String? mdnsHostname;
+
+  List<String> connectionHosts(MdnsAdvertisement? live) => {
+    if (live?.mdnsHostname != null) live!.mdnsHostname!,
+    if (mdnsHostname != null) mdnsHostname!,
+    if (live?.ip != null) live!.ip!,
+    if (lastKnownIp != null) lastKnownIp!,
+    ...?knownIps,
+  }.where((host) => host.isNotEmpty).toList();
 
   /// List of IP addresses from the QR code pairing payload.
   final List<String>? knownIps;
@@ -374,6 +384,7 @@ class TrustedMonitor {
     int? serviceVersion,
     String? transport,
     String? lastKnownIp,
+    String? mdnsHostname,
     List<String>? knownIps,
     int? lastNoiseEpochMs,
     int? lastSeenEpochMs,
@@ -389,6 +400,7 @@ class TrustedMonitor {
       serviceVersion: serviceVersion ?? this.serviceVersion,
       transport: transport ?? this.transport,
       lastKnownIp: lastKnownIp ?? this.lastKnownIp,
+      mdnsHostname: mdnsHostname ?? this.mdnsHostname,
       knownIps: knownIps ?? this.knownIps,
       lastNoiseEpochMs: lastNoiseEpochMs ?? this.lastNoiseEpochMs,
       lastSeenEpochMs: lastSeenEpochMs ?? this.lastSeenEpochMs,
@@ -406,6 +418,7 @@ class TrustedMonitor {
     'serviceVersion': serviceVersion,
     'transport': transport,
     if (lastKnownIp != null) 'lastKnownIp': lastKnownIp,
+    if (mdnsHostname != null) 'mdnsHostname': mdnsHostname,
     if (knownIps != null && knownIps!.isNotEmpty) 'knownIps': knownIps,
     if (lastNoiseEpochMs != null) 'lastNoiseEpochMs': lastNoiseEpochMs,
     if (lastSeenEpochMs != null) 'lastSeenEpochMs': lastSeenEpochMs,
@@ -429,6 +442,7 @@ class TrustedMonitor {
       serviceVersion: json['serviceVersion'] as int? ?? 1,
       transport: json['transport'] as String? ?? kTransportHttpWs,
       lastKnownIp: json['lastKnownIp'] as String?,
+      mdnsHostname: normalizeMdnsHostname(json['mdnsHostname']),
       knownIps: (json['knownIps'] as List<dynamic>?)?.cast<String>(),
       lastNoiseEpochMs: json['lastNoiseEpochMs'] as int?,
       lastSeenEpochMs: json['lastSeenEpochMs'] as int?,
@@ -480,6 +494,20 @@ class QrServiceInfo {
   }
 }
 
+/// DNS-SD SRV targets may include a trailing root dot. Keep only local hostnames.
+String? normalizeMdnsHostname(Object? value) {
+  if (value is! String) return null;
+  final host = value.endsWith('.')
+      ? value.substring(0, value.length - 1)
+      : value;
+  final labels = host.split('.');
+  if (host.length > 253 || labels.length < 2 || labels.last.toLowerCase() != 'local') {
+    return null;
+  }
+  final label = RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$');
+  return labels.every(label.hasMatch) ? host : null;
+}
+
 class MonitorQrPayload {
   const MonitorQrPayload({
     required this.remoteDeviceId,
@@ -487,6 +515,7 @@ class MonitorQrPayload {
     required this.certFingerprint,
     required this.service,
     this.monitorPublicKey,
+    this.mdnsHostname,
     this.ips,
     this.pairingToken,
   });
@@ -495,6 +524,11 @@ class MonitorQrPayload {
   final String monitorName;
   final String certFingerprint;
   final String? monitorPublicKey;
+  final String? mdnsHostname;
+  List<String> get pairingHosts => [
+    if (mdnsHostname != null) mdnsHostname!,
+    ...?ips,
+  ];
   final QrServiceInfo service;
 
   /// List of IP addresses where the monitor can be reached.
@@ -515,6 +549,7 @@ class MonitorQrPayload {
     'monitorName': monitorName,
     'certFingerprint': certFingerprint,
     if (monitorPublicKey != null) 'monitorPublicKey': monitorPublicKey,
+    if (mdnsHostname != null) 'mdnsHostname': mdnsHostname,
     if (ips != null && ips!.isNotEmpty) 'ips': ips,
     if (pairingToken != null) 'pairingToken': pairingToken,
     'service': service.toJson(),
@@ -529,6 +564,7 @@ class MonitorQrPayload {
       monitorName: json['monitorName'] as String,
       certFingerprint: json['certFingerprint'] as String,
       monitorPublicKey: json['monitorPublicKey'] as String?,
+      mdnsHostname: normalizeMdnsHostname(json['mdnsHostname']),
       ips: (json['ips'] as List<dynamic>?)?.cast<String>(),
       pairingToken: json['pairingToken'] as String?,
       service: QrServiceInfo.fromJson(
@@ -548,6 +584,7 @@ class MdnsAdvertisement {
     required this.version,
     this.transport = kTransportHttpWs,
     this.ip,
+    this.mdnsHostname,
   });
 
   final String remoteDeviceId;
@@ -562,6 +599,7 @@ class MdnsAdvertisement {
   final int version;
   final String transport;
   final String? ip;
+  final String? mdnsHostname;
 
   Map<String, dynamic> toJson() => {
     'remoteDeviceId': remoteDeviceId,
@@ -572,6 +610,7 @@ class MdnsAdvertisement {
     'version': version,
     'transport': transport,
     if (ip != null) 'ip': ip,
+    if (mdnsHostname != null) 'mdnsHostname': mdnsHostname,
   };
 
   factory MdnsAdvertisement.fromJson(Map<String, dynamic> json) {
@@ -588,6 +627,7 @@ class MdnsAdvertisement {
       version: json['version'] as int,
       transport: json['transport'] as String? ?? kTransportHttpWs,
       ip: json['ip'] as String?,
+      mdnsHostname: normalizeMdnsHostname(json['mdnsHostname']),
     );
   }
 }

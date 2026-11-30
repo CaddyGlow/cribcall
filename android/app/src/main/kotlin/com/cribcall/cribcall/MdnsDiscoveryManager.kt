@@ -3,6 +3,8 @@ package com.cribcall.cribcall
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.os.ext.SdkExtensions
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -134,7 +136,7 @@ class MdnsDiscoveryManager(
         // Cache serviceName -> remoteDeviceId for offline events
         serviceNameToRemoteDeviceId[resolved.serviceName] = remoteDeviceId
 
-        val payload = mapOf(
+        val payload = mutableMapOf<String, Any>(
             "remoteDeviceId" to remoteDeviceId,
             "monitorName" to monitorName,
             "certFingerprint" to (txt["monitorCertFingerprint"] ?: ""),
@@ -145,6 +147,10 @@ class MdnsDiscoveryManager(
             "ip" to (resolved.host?.hostAddress ?: ""),
             "isOnline" to true,
         )
+        if (Build.VERSION.SDK_INT >= 36 ||
+            (Build.VERSION.SDK_INT >= 33 && SdkExtensions.getExtensionVersion(33) >= 17)) {
+            resolved.hostname?.takeIf { it.isNotBlank() }?.let { payload["mdnsHostname"] = "$it.local" }
+        }
 
         Log.i(
             logTag,

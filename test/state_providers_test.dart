@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cribcall/src/config/build_flags.dart';
 import 'package:cribcall/src/domain/models.dart';
 import 'package:cribcall/src/discovery/mdns_service.dart';
+import 'package:cribcall/src/identity/device_identity.dart';
 import 'package:cribcall/src/state/app_state.dart';
 import 'package:cribcall/src/storage/app_session_repository.dart';
 import 'package:cribcall/src/storage/trusted_monitors_repository.dart';
@@ -198,6 +199,35 @@ void main() {
       await tester.pump();
     },
   );
+
+  test('monitor reports only the hostname resolved for its own identity', () async {
+    final identity = await DeviceIdentity.generate();
+    final events = StreamController<MdnsEvent>.broadcast(sync: true);
+    final container = ProviderContainer(overrides: [
+      identityProvider.overrideWithBuild((ref, _) async => identity),
+      mdnsServiceProvider.overrideWithValue(_FakeMdnsService(events.stream)),
+    ]);
+    addTearDown(events.close);
+    addTearDown(container.dispose);
+    await container.read(identityProvider.future);
+    container.listen(localMdnsHostnameProvider, (_, _) {});
+    await container.read(mdnsBrowseProvider.future);
+    MdnsAdvertisement service(String id, String pin) => MdnsAdvertisement.fromJson({
+      'remoteDeviceId': id, 'certFingerprint': pin, 'monitorName': 'Nursery',
+      'controlPort': kControlDefaultPort, 'version': 1, 'mdnsHostname': 'phone-2.local.',
+    });
+    events.add(MdnsEvent.online(service('other', identity.certFingerprint)));
+    events.add(MdnsEvent.online(service(identity.deviceId, 'other-pin')));
+    await pumpEventQueue();
+    expect(container.read(localMdnsHostnameProvider), isNull);
+    final own = service(identity.deviceId, identity.certFingerprint);
+    events.add(MdnsEvent.online(own));
+    await pumpEventQueue();
+    expect(container.read(localMdnsHostnameProvider), 'phone-2.local');
+    events.add(MdnsEvent.offline(own));
+    await pumpEventQueue();
+    expect(container.read(localMdnsHostnameProvider), isNull);
+  });
 
   // Note: The pairing session tests require integration testing with
   // both PairingServer and PairingClient running together since the

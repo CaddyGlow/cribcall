@@ -66,6 +66,19 @@ export const sendNoiseEvent = onRequest(
         timestamp: payload.timestamp.toString(),
         peakLevel: payload.peakLevel.toString(),
       },
+      apns: {
+        headers: {
+          "apns-push-type": "alert",
+          "apns-priority": "10",
+          "apns-expiration": String(Math.floor(Date.now() / 1000) + 60),
+        },
+        payload: {
+          aps: {
+            alert: {title: "Noise Detected", body: payload.monitorName},
+            sound: "default",
+          },
+        },
+      },
       android: {
         priority: "high", // High priority for immediate delivery
         ttl: 60 * 1000, // 60 second TTL

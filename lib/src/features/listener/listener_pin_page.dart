@@ -22,15 +22,25 @@ void _logPairingPage(String message) {
 /// 2. Displays comparison code for user to verify
 /// 3. User confirms codes match -> completes pairing
 class ListenerPinPage extends ConsumerStatefulWidget {
-  const ListenerPinPage({super.key, required this.advertisement});
+  const ListenerPinPage({
+    super.key,
+    required this.advertisement,
+    this.alternateHosts = const [],
+  });
 
   final MdnsAdvertisement advertisement;
+  final List<String> alternateHosts;
 
   @override
   ConsumerState<ListenerPinPage> createState() => _ListenerPinPageState();
 }
 
+final _pinSessions = NotifierProvider.autoDispose.family<PairingController, PairingSessionState?, Object>(
+  (_) => PairingController(),
+);
+
 class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
+  final _session = _pinSessions(Object());
   String? _status;
   bool _connecting = false;
   bool _confirming = false;
@@ -40,7 +50,7 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
   @override
   void initState() {
     super.initState();
-    _pairingNotifier = ref.read(pairingSessionProvider.notifier);
+    _pairingNotifier = ref.read(_session.notifier);
     _logPairingPage(
       'Pairing page opened for remoteDeviceId=${widget.advertisement.remoteDeviceId} '
       'name=${widget.advertisement.monitorName} '
@@ -70,9 +80,10 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
 
     _logPairingPage('Initiating pairing protocol...');
     final result = await ref
-        .read(pairingSessionProvider.notifier)
+        .read(_session.notifier)
         .initiatePairing(
           advertisement: widget.advertisement,
+          alternateHosts: widget.alternateHosts,
           listenerIdentity: ref.read(identityProvider).requireValue,
           listenerName:
               ref.read(appSessionProvider).asData?.value.deviceName ?? 'Viewer',
@@ -116,7 +127,7 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
     // confirmPairing uses confirmPairingWithPolling internally, which polls
     // for up to 60 seconds waiting for monitor acceptance
     final error = await ref
-        .read(pairingSessionProvider.notifier)
+        .read(_session.notifier)
         .confirmPairing(listenerIdentity: identity.requireValue);
 
     if (!mounted) return;
@@ -140,7 +151,7 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
   }
 
   void _cancelPairing() {
-    ref.read(pairingSessionProvider.notifier).cancelPairing();
+    ref.read(_session.notifier).cancelPairing();
     Navigator.of(context).pop();
   }
 
@@ -153,7 +164,7 @@ class _ListenerPinPageState extends ConsumerState<ListenerPinPage> {
 
   @override
   Widget build(BuildContext context) {
-    final session = ref.watch(pairingSessionProvider);
+    final session = ref.watch(_session);
     final hasSession = session != null;
 
     return Padding(

@@ -1,10 +1,13 @@
+import 'stereo_pcm.dart';
 import 'dart:async';
+import 'dart:collection';
 import 'dart:developer' as developer;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
+import '../config/build_flags.dart';
 import '../domain/audio.dart';
 import '../domain/models.dart';
 import 'sound_detector.dart';
@@ -85,12 +88,26 @@ abstract class AudioCaptureService {
   /// Subscribe to this for WebRTC streaming.
   Stream<Uint8List> get rawAudioStream => _rawDataController.stream;
 
+  final _recentFrames = Queue<Uint8List>();
+
+  Uint8List get recentAudio {
+    final bytes = BytesBuilder(copy: false);
+    for (final frame in _recentFrames) {
+      bytes.add(frame);
+    }
+    return bytes.takeBytes();
+  }
+
   int _emitCount = 0;
 
   /// Emit raw audio data to subscribers.
-  void emitRawData(Uint8List data) {
+  void emitRawData(Uint8List data, {Uint8List? transport}) {
     if (!_rawDataController.isClosed) {
-      _rawDataController.add(data);
+      _recentFrames.addLast(data);
+      while (_recentFrames.length > 3 * sampleRate ~/ frameSize) {
+        _recentFrames.removeFirst();
+      }
+      _rawDataController.add(transport ?? data);
       _emitCount++;
       if (_emitCount == 1 || _emitCount % 100 == 0) {
         // Calculate peak level to verify audio isn't silent
@@ -673,7 +690,9 @@ class AndroidAudioCaptureService extends AudioCaptureService {
 
     try {
       // Pass mDNS params if available (for foreground service advertising)
-      final params = <String, dynamic>{};
+      final params = <String, dynamic>{
+        if (kSoundDirectionEnabled) 'soundDirectionEnabled': true,
+      };
       if (mdnsAdvertisement != null) {
         params['remoteDeviceId'] = mdnsAdvertisement!.remoteDeviceId;
         params['monitorName'] = mdnsAdvertisement!.monitorName;
@@ -707,6 +726,13 @@ class AndroidAudioCaptureService extends AudioCaptureService {
     }
     if (data is! Uint8List) return;
 
+    if (StereoPcm.matches(data)) {
+      final pcm = applyInputGain(StereoPcm.payload(data));
+      final mono = StereoPcm.channel(pcm, 1);
+      emitRawData(mono, transport: StereoPcm.wrap(pcm));
+      detector.addFrame(_pcmBytesToSamples(mono), timestampMs: DateTime.now().millisecondsSinceEpoch);
+      return;
+    }
     _buffer.add(data);
     final bytes = Uint8List.fromList(_buffer.takeBytes());
     var offset = 0;
@@ -792,9 +818,9 @@ class IOSAudioCaptureService extends AudioCaptureService {
     final hasPermission = await _method.invokeMethod<bool>('hasPermission');
     if (hasPermission != true) {
       developer.log('Requesting audio permission', name: 'audio_capture');
-      await _method.invokeMethod<bool>('requestPermission');
-      // Wait a moment for permission dialog
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (await _method.invokeMethod<bool>('requestPermission') != true) {
+        throw StateError('Microphone permission is required for monitoring.');
+      }
     }
 
     // Start listening to the event channel
@@ -831,6 +857,7 @@ class IOSAudioCaptureService extends AudioCaptureService {
       developer.log('Failed to start audio capture: $e', name: 'audio_capture');
       await _subscription?.cancel();
       _subscription = null;
+      rethrow;
     }
   }
 
@@ -843,6 +870,14 @@ class IOSAudioCaptureService extends AudioCaptureService {
       );
     }
     if (data is! Uint8List) return;
+
+    if (StereoPcm.matches(data)) {
+      final pcm = applyInputGain(StereoPcm.payload(data));
+      final mono = StereoPcm.channel(pcm, 1);
+      emitRawData(mono, transport: StereoPcm.wrap(pcm));
+      detector.addFrame(_pcmBytesToSamples(mono), timestampMs: DateTime.now().millisecondsSinceEpoch);
+      return;
+    }
 
     _buffer.add(data);
     final bytes = Uint8List.fromList(_buffer.takeBytes());

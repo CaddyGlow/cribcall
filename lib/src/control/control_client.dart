@@ -1,3 +1,4 @@
+import '../domain/sound_trigger.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -93,9 +94,29 @@ class ControlClient {
   /// Requires that the monitor's certificate is already trusted.
   Future<ControlConnection> connect({
     required String host,
+    Iterable<String> alternateHosts = const [],
     required int port,
     required String expectedFingerprint,
   }) async {
+    final hosts = {host, ...alternateHosts};
+    for (final candidate in hosts) {
+      try {
+        return await _connectHost(candidate, port, expectedFingerprint);
+      } on Exception catch (error) {
+        if (candidate == hosts.last ||
+            (error is! SocketException && error is! TimeoutException &&
+             error is! HandshakeException && error is! CertificateMismatchException)) {
+          rethrow;
+        }
+        _log('Could not connect to $candidate:$port. Trying the next monitor address.');
+      }
+    }
+    throw StateError('No monitor address');
+  }
+
+  Future<ControlConnection> _connectHost(
+    String host, int port, String expectedFingerprint,
+  ) async {
     _log('Connecting to control server $host:$port');
 
     // Clear any previous mismatch state
@@ -104,37 +125,43 @@ class ControlClient {
 
     final client = await _buildHttpClient(expectedFingerprint);
 
-    // Health check first - may throw CertificateMismatchException
     try {
-      await _healthCheck(client, host, port, expectedFingerprint);
-    } on HandshakeException {
-      // If we recorded a mismatch, throw a more helpful error
-      if (_lastMismatchExpected != null && _lastMismatchActual != null) {
-        throw CertificateMismatchException(
-          expected: _lastMismatchExpected!,
-          actual: _lastMismatchActual!,
-        );
+      // Health check first - may throw CertificateMismatchException
+      try {
+        await _healthCheck(client, host, port, expectedFingerprint)
+            .timeout(const Duration(seconds: 10));
+      } on HandshakeException {
+        // If we recorded a mismatch, throw a more helpful error
+        if (_lastMismatchExpected != null && _lastMismatchActual != null) {
+          throw CertificateMismatchException(
+            expected: _lastMismatchExpected!,
+            actual: _lastMismatchActual!,
+          );
+        }
+        rethrow;
       }
-      rethrow;
+
+      // Upgrade to WebSocket (Uri constructor needs host without brackets)
+      final uri = Uri(scheme: 'wss', host: _stripBrackets(host), port: port, path: '/control/ws');
+
+      _log('Upgrading to WebSocket $uri');
+      final socket = await WebSocket.connect(
+        uri.toString(),
+        customClient: client,
+      ).timeout(const Duration(seconds: 10));
+
+      final connectionId = 'client-${DateTime.now().microsecondsSinceEpoch}';
+      return ControlConnection(
+        socket: socket,
+        peerFingerprint: expectedFingerprint,
+        connectionId: connectionId,
+        remoteHost: host,
+        remotePort: port,
+      );
+    } finally {
+      // An upgraded WebSocket owns its detached socket.
+      client.close(force: true);
     }
-
-    // Upgrade to WebSocket (Uri constructor needs host without brackets)
-    final uri = Uri(scheme: 'wss', host: _stripBrackets(host), port: port, path: '/control/ws');
-
-    _log('Upgrading to WebSocket $uri');
-    final socket = await WebSocket.connect(
-      uri.toString(),
-      customClient: client,
-    ).timeout(const Duration(seconds: 10));
-
-    final connectionId = 'client-${DateTime.now().microsecondsSinceEpoch}';
-    return ControlConnection(
-      socket: socket,
-      peerFingerprint: expectedFingerprint,
-      connectionId: connectionId,
-      remoteHost: host,
-      remotePort: port,
-    );
   }
 
   HttpClient? _httpClient;
@@ -442,6 +469,7 @@ class ControlClient {
     String? notificationType,
     String? webhookUrl,
     int? leaseSeconds,
+    SoundTrigger? soundTrigger,
     int? threshold,
     int? cooldownSeconds,
     String? autoStreamType,
@@ -461,6 +489,7 @@ class ControlClient {
         if (fcmToken != null) 'fcmToken': fcmToken,
         if (webhookUrl != null) 'webhookUrl': webhookUrl,
         if (leaseSeconds != null) 'leaseSeconds': leaseSeconds,
+        if (soundTrigger != null) 'soundTrigger': soundTrigger.toJson(),
         if (threshold != null) 'threshold': threshold,
         if (cooldownSeconds != null) 'cooldownSeconds': cooldownSeconds,
         if (autoStreamType != null) 'autoStreamType': autoStreamType,

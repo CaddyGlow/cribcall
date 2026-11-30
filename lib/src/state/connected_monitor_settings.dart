@@ -1,3 +1,4 @@
+import '../domain/sound_trigger.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -23,6 +24,7 @@ class ConnectedMonitorSettings {
     required this.baseAutoStreamDurationSec,
     required this.baseAudioInputGain,
     this.customThreshold,
+    this.soundTrigger,
     this.customCooldownSeconds,
     this.customAutoStreamType,
     this.customAutoStreamDurationSec,
@@ -43,6 +45,7 @@ class ConnectedMonitorSettings {
 
   // Listener's customizations (null = use monitor's base value)
   final int? customThreshold;
+  final SoundTrigger? soundTrigger;
   final int? customCooldownSeconds;
   final AutoStreamType? customAutoStreamType;
   final int? customAutoStreamDurationSec;
@@ -72,6 +75,7 @@ class ConnectedMonitorSettings {
 
   /// Returns true if any customizations are set.
   bool get hasCustomizations =>
+      soundTrigger != null ||
       customThreshold != null ||
       customCooldownSeconds != null ||
       customAutoStreamType != null ||
@@ -96,6 +100,7 @@ class ConnectedMonitorSettings {
     int? baseAutoStreamDurationSec,
     int? baseAudioInputGain,
     int? customThreshold,
+    SoundTrigger? soundTrigger,
     int? customCooldownSeconds,
     AutoStreamType? customAutoStreamType,
     int? customAutoStreamDurationSec,
@@ -116,6 +121,9 @@ class ConnectedMonitorSettings {
       baseAutoStreamDurationSec:
           baseAutoStreamDurationSec ?? this.baseAutoStreamDurationSec,
       baseAudioInputGain: baseAudioInputGain ?? this.baseAudioInputGain,
+      soundTrigger: clearCustomThreshold || customThreshold != null
+          ? null
+          : soundTrigger ?? this.soundTrigger,
       customThreshold: clearCustomThreshold
           ? null
           : (customThreshold ?? this.customThreshold),
@@ -161,6 +169,7 @@ class ConnectedMonitorSettings {
       'baseAutoStreamType': baseAutoStreamType.name,
       'baseAutoStreamDurationSec': baseAutoStreamDurationSec,
       'baseAudioInputGain': baseAudioInputGain,
+      if (soundTrigger != null) 'soundTrigger': soundTrigger!.toJson(),
       if (customThreshold != null) 'customThreshold': customThreshold,
       if (customCooldownSeconds != null)
         'customCooldownSeconds': customCooldownSeconds,
@@ -196,6 +205,7 @@ class ConnectedMonitorSettings {
       baseAudioInputGain:
           json['baseAudioInputGain'] as int? ??
           MonitorSettings.defaults.audioInputGain,
+      soundTrigger: SoundTrigger.tryParse(json['soundTrigger']),
       customThreshold: json['customThreshold'] as int?,
       customCooldownSeconds: json['customCooldownSeconds'] as int?,
       customAutoStreamType: customAutoStreamTypeName != null
@@ -338,6 +348,7 @@ class ConnectedMonitorSettingsController
     required int autoStreamDurationSec,
     required int audioInputGain,
   }) async {
+    await future;
     final current = getOrDefault(monitorDeviceId);
     final updated = current.updateFromMonitor(
       threshold: threshold,
@@ -347,6 +358,15 @@ class ConnectedMonitorSettingsController
       audioInputGain: audioInputGain,
     );
     await _saveSettings(updated);
+  }
+
+  Future<void> setSoundTrigger(
+    String monitorDeviceId,
+    SoundTrigger trigger,
+  ) async {
+    await _saveSettings(
+      getOrDefault(monitorDeviceId).copyWith(soundTrigger: trigger),
+    );
   }
 
   /// Set custom threshold for a monitor. Pass null to reset to monitor default.
@@ -442,10 +462,15 @@ class ConnectedMonitorSettingsController
     );
   }
 
+  Future<void> _writes = Future.value();
+
   /// Save settings for a monitor.
   Future<void> _saveSettings(ConnectedMonitorSettings settings) async {
     final repo = ref.read(connectedMonitorSettingsRepositoryProvider);
-    await repo.save(settings.monitorDeviceId, settings);
+    final write = _writes.then(
+      (_) => repo.save(settings.monitorDeviceId, settings),
+    );
+    _writes = write.catchError((Object _) {});
 
     // Update state
     final currentState = state.asData?.value;
@@ -456,6 +481,7 @@ class ConnectedMonitorSettingsController
       newSettings[settings.monitorDeviceId] = settings;
       state = AsyncData(ConnectedMonitorSettingsState(settings: newSettings));
     }
+    await write;
   }
 
   /// Remove settings for a monitor.

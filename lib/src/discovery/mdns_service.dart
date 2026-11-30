@@ -440,6 +440,7 @@ class DesktopMdnsService implements MdnsService {
               version: version,
               transport: transport,
               ip: ip,
+              mdnsHostname: normalizeMdnsHostname(srvRecord.srvTarget),
             )));
           }
         }

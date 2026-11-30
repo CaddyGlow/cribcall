@@ -16,6 +16,15 @@
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
+		CC1013000000000000000000 /* AudioCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000000 /* AudioCaptureService.swift */; };
+		CC1013000000000000000001 /* AudioSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000001 /* AudioSessionManager.swift */; };
+		CC1013000000000000000002 /* AudioPlaybackService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000002 /* AudioPlaybackService.swift */; };
+		CC1013000000000000000040 /* BonjourBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000040 /* BonjourBrowser.swift */; };
+		CC1013000000000000000003 /* MonitorHardware.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000003 /* MonitorHardware.swift */; };
+		CC1013000000000000000004 /* JournalRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000004 /* JournalRecognition.swift */; };
+		CC1013000000000000000006 /* JournalEncoder.mm in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000006 /* JournalEncoder.mm */; };
+		CC1013000000000000000008 /* CameraBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000008 /* CameraBridge.m */; };
+		CC1013000000000000000009 /* cribcall in Resources */ = {isa = PBXBuildFile; fileRef = CC1012000000000000000009 /* cribcall */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -54,6 +63,7 @@
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
+		CC101200000000000000000B /* Profile.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Profile.xcconfig; path = Flutter/Profile.xcconfig; sourceTree = "<group>"; };
 		7F7506D1B6A560FA0A015FB9 /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		8A1EFD38BE740D8AA8612928 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
@@ -65,6 +75,18 @@
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		9E9DCE4D4BFAAAD21E2A4586 /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		F06F592897AA73F1D381DCD1 /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
+		CC1012000000000000000000 /* AudioCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioCaptureService.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000001 /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioSessionManager.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000002 /* AudioPlaybackService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AudioPlaybackService.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000040 /* BonjourBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BonjourBrowser.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000003 /* MonitorHardware.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MonitorHardware.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000004 /* JournalRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "JournalRecognition.swift"; sourceTree = "<group>"; };
+		CC1012000000000000000005 /* JournalEncoder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "JournalEncoder.h"; sourceTree = "<group>"; };
+		CC1012000000000000000006 /* JournalEncoder.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "JournalEncoder.mm"; sourceTree = "<group>"; };
+		CC1012000000000000000007 /* CameraBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "CameraBridge.h"; sourceTree = "<group>"; };
+		CC1012000000000000000008 /* CameraBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "CameraBridge.m"; sourceTree = "<group>"; };
+		CC1012000000000000000009 /* cribcall */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../../android/app/src/main/assets/cribcall"; sourceTree = "<group>"; };
+		CC101200000000000000000A /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Runner.entitlements"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,6 +123,7 @@
 				3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */,
 				9740EEB21CF90195004384FC /* Debug.xcconfig */,
 				7AFA3C8E1D35360C0083082E /* Release.xcconfig */,
+				CC101200000000000000000B /* Profile.xcconfig */,
 				9740EEB31CF90195004384FC /* Generated.xcconfig */,
 			);
 			name = Flutter;
@@ -137,6 +160,18 @@
 				1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */,
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
+				CC101200000000000000000A /* Runner.entitlements */,
+				CC1012000000000000000009 /* cribcall */,
+				CC1012000000000000000008 /* CameraBridge.m */,
+				CC1012000000000000000007 /* CameraBridge.h */,
+				CC1012000000000000000006 /* JournalEncoder.mm */,
+				CC1012000000000000000005 /* JournalEncoder.h */,
+				CC1012000000000000000004 /* JournalRecognition.swift */,
+				CC1012000000000000000003 /* MonitorHardware.swift */,
+				CC1012000000000000000002 /* AudioPlaybackService.swift */,
+				CC1012000000000000000040 /* BonjourBrowser.swift */,
+				CC1012000000000000000001 /* AudioSessionManager.swift */,
+				CC1012000000000000000000 /* AudioCaptureService.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -262,6 +297,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
+				CC1013000000000000000009 /* cribcall in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
@@ -396,6 +432,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
+				CC1013000000000000000008 /* CameraBridge.m in Sources */,
+				CC1013000000000000000006 /* JournalEncoder.mm in Sources */,
+				CC1013000000000000000004 /* JournalRecognition.swift in Sources */,
+				CC1013000000000000000003 /* MonitorHardware.swift in Sources */,
+				CC1013000000000000000002 /* AudioPlaybackService.swift in Sources */,
+				CC1013000000000000000040 /* BonjourBrowser.swift in Sources */,
+				CC1013000000000000000001 /* AudioSessionManager.swift in Sources */,
+				CC1013000000000000000000 /* AudioCaptureService.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -436,7 +480,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++0x";
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -484,12 +528,13 @@
 		};
 		249021D4217E4FDB00AE95B9 /* Profile */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
+			baseConfigurationReference = CC101200000000000000000B /* Profile.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -559,7 +604,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++0x";
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -616,7 +661,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++0x";
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -672,6 +717,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -694,6 +740,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				ENABLE_BITCODE = NO;
+				CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;
 				INFOPLIST_FILE = Runner/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

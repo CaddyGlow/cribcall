@@ -77,6 +77,11 @@ class _NoiseEventHandlerState extends ConsumerState<NoiseEventHandler> {
       return;
     }
 
+    if (event.isFaceSighting) {
+      _showNoiseNotification(event);
+      return;
+    }
+
     // Check if autoopen is paused globally
     final autoOpenPaused = ref.read(autoOpenPausedProvider);
 
@@ -192,7 +197,7 @@ class _NoiseEventHandlerState extends ConsumerState<NoiseEventHandler> {
           .firstOrNull;
 
       // Fall back to last known address if not discovered
-      if (ad == null && monitor.lastKnownIp != null) {
+      if (ad == null && monitor.connectionHosts(null).isNotEmpty) {
         ad = MdnsAdvertisement(
           remoteDeviceId: monitor.remoteDeviceId,
           monitorName: monitor.monitorName,
@@ -202,6 +207,7 @@ class _NoiseEventHandlerState extends ConsumerState<NoiseEventHandler> {
           version: monitor.serviceVersion,
           transport: monitor.transport,
           ip: monitor.lastKnownIp,
+          mdnsHostname: monitor.mdnsHostname,
         );
       }
 
@@ -235,6 +241,7 @@ class _NoiseEventHandlerState extends ConsumerState<NoiseEventHandler> {
     NotificationService.instance.showNoiseAlert(
       monitorName: event.monitorName,
       peakLevel: event.peakLevel,
+      label: event.label,
     );
   }
 

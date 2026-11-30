@@ -1,6 +1,7 @@
+import '../domain/sound_trigger.dart';
 import 'dart:async';
 import 'dart:developer' as developer;
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -121,6 +122,8 @@ class MonitoringStatusController extends Notifier<bool> {
 }
 
 class MonitorSettingsController extends AsyncNotifier<MonitorSettings> {
+  Future<void> _writes = Future.value();
+
   @override
   Future<MonitorSettings> build() async {
     final repo = ref.read(monitorSettingsRepoProvider);
@@ -175,25 +178,21 @@ class MonitorSettingsController extends AsyncNotifier<MonitorSettings> {
     });
   }
 
-  Future<MonitorSettings> _ensureValue() async {
-    final current = state.asData?.value;
-    if (current != null) return current;
-    final repo = ref.read(monitorSettingsRepoProvider);
-    final loaded = await repo.load();
-    state = AsyncData(loaded);
-    return loaded;
-  }
-
   Future<void> _updateAndPersist(
     MonitorSettings Function(MonitorSettings current) update,
-  ) async {
-    final current = await _ensureValue();
-    final updated = update(current);
-    state = AsyncData(updated);
-    await ref.read(monitorSettingsRepoProvider).save(updated);
-
-    // Broadcast updated settings to connected listeners
-    await ref.read(controlServerProvider.notifier).broadcastMonitorSettings();
+  ) {
+    final write = _writes.then((_) async {
+      final current = state.asData?.value ?? await future;
+      final updated = update(current);
+      await ref.read(monitorSettingsRepoProvider).save(updated);
+      if (updated.audioInputGain != current.audioInputGain) {
+        ref.read(audioCaptureProvider.notifier).setInputGain(updated.audioInputGain);
+      }
+      state = AsyncData(updated);
+      await ref.read(controlServerProvider.notifier).broadcastMonitorSettings();
+    });
+    _writes = write.catchError((Object _) {});
+    return write;
   }
 }
 
@@ -564,14 +563,35 @@ class AudioCaptureController extends Notifier<AudioCaptureState> {
   final List<int> _levelBuffer = [];
 
   @override
-  AudioCaptureState build() => const AudioCaptureState();
+  AudioCaptureState build() {
+    ref.listen(noiseSubscriptionsProvider, (_, next) {
+      if (next.hasValue) _applySubscriptions(next.requireValue);
+    });
+    return const AudioCaptureState();
+  }
+
+  void _applySubscriptions(List<NoiseSubscription> subscriptions) {
+    final detector = _service?.detector;
+    if (detector == null) return;
+    final expiries = <SoundGate, int>{};
+    for (final sub in subscriptions) {
+      final gate = sub.soundTrigger?.gate;
+      if (gate == null) continue;
+      expiries[gate] = max(expiries[gate] ?? 0, sub.expiresAtEpochSec * 1000);
+    }
+    detector.setSubscriptionThresholds(expiries);
+  }
 
   /// Whether the debug audio capture service is being used.
   bool get isDebugCapture => _service is DebugAudioCaptureService;
 
   /// Raw audio data stream for WebRTC streaming.
   /// Returns null if audio capture is not running.
+  Uint8List? get recentAudio => _service?.recentAudio;
+
   Stream<Uint8List>? get rawAudioStream => _service?.rawAudioStream;
+
+  void setInputGain(int percent) => _service?.setInputGain(percent / 100.0);
 
   void _onLevel(int level) {
     _levelBuffer.add(level);
@@ -654,6 +674,7 @@ class AudioCaptureController extends Notifier<AudioCaptureState> {
     }
 
     try {
+      _applySubscriptions(ref.read(noiseSubscriptionsProvider).asData?.value ?? []);
       await _service!.start();
       state = state.copyWith(status: AudioCaptureStatus.running);
       developer.log('Audio capture started', name: 'audio_capture');
@@ -762,15 +783,12 @@ final audioCaptureAutoStartProvider = Provider<void>((ref) {
       return;
     }
 
-    // On Android, keep audio capture running when monitoring is enabled,
-    // regardless of demand. This is because:
-    // 1. Android foreground services can't be restarted from background
-    // 2. The foreground service is needed for mDNS advertising anyway
-    // On other platforms, stop if no demand to save resources.
-    final isAndroid = !kIsWeb && Platform.isAndroid;
+    // Start mobile capture while the monitor is in the foreground. An active
+    // audio session lets a locked iPhone continue monitoring between viewers.
+    final mobileMonitor = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
     final shouldStop = !monitoringEnabled ||
         !monitorSettings.hasValue ||
-        (!isAndroid && !demand.hasDemand);
+        (!mobileMonitor && !demand.hasDemand);
 
     if (shouldStop) {
       developer.log(
@@ -779,7 +797,7 @@ final audioCaptureAutoStartProvider = Provider<void>((ref) {
         'hasDemand=${demand.hasDemand} '
         'subs=${demand.noiseSubscriptionCount} '
         'streams=${demand.activeStreamCount} '
-        'isAndroid=$isAndroid',
+        'mobileMonitor=$mobileMonitor',
         name: 'audio_capture',
       );
       await ref.read(audioCaptureProvider.notifier).stop();
@@ -831,6 +849,7 @@ final audioCaptureAutoStartProvider = Provider<void>((ref) {
             server.broadcastNoiseEvent(
               timestampMs: event.timestampMs,
               peakLevel: event.peakLevel,
+              matchesThreshold: event.matchesThreshold,
             );
           },
         );
@@ -852,6 +871,7 @@ class NoiseSubscriptionsController
     NotificationType? notificationType,
     String? fcmToken,
     String? webhookUrl,
+    SoundTrigger? soundTrigger,
     int? threshold,
     int? cooldownSeconds,
     AutoStreamType? autoStreamType,
@@ -878,8 +898,10 @@ class NoiseSubscriptionsController
       expiresAtEpochSec: expiresAt.millisecondsSinceEpoch ~/ 1000,
       createdAtEpochSec: now.millisecondsSinceEpoch ~/ 1000,
       subscriptionId: noiseSubscriptionId(peer.remoteDeviceId, identifier),
+      lastNoiseEventMs: current.where((s) => s.deviceId == peer.remoteDeviceId).firstOrNull?.lastNoiseEventMs,
       notificationType: notificationType,
       webhookUrl: webhookUrl,
+      soundTrigger: soundTrigger,
       threshold: threshold,
       cooldownSeconds: cooldownSeconds,
       autoStreamType: autoStreamType,
@@ -1193,6 +1215,7 @@ class TrustedMonitorsController extends AsyncNotifier<List<TrustedMonitor>> {
         serviceVersion: payload.service.version,
         transport: payload.service.transport,
         lastKnownIp: effectiveLastKnownIp,
+        mdnsHostname: payload.mdnsHostname,
         knownIps: payload.ips,
         addedAtEpochSec: DateTime.now().millisecondsSinceEpoch ~/ 1000,
         certificateDer: certificateDer,
@@ -1212,28 +1235,25 @@ class TrustedMonitorsController extends AsyncNotifier<List<TrustedMonitor>> {
   }
 
   Future<void> updateLastKnownIp(MdnsAdvertisement advertisement) async {
-    if (advertisement.ip == null) return;
+    if (advertisement.ip == null && advertisement.mdnsHostname == null) return;
     final current = await _ensureValue();
     final index = current.indexWhere(
       (monitor) => monitor.remoteDeviceId == advertisement.remoteDeviceId,
     );
     if (index == -1) return;
     final existing = current[index];
+    if (advertisement.certFingerprint != existing.certFingerprint) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     // Always update lastSeenEpochMs when we see the monitor via mDNS
     final updated = [...current];
-    updated[index] = TrustedMonitor(
-      remoteDeviceId: existing.remoteDeviceId,
-      monitorName: existing.monitorName,
-      certFingerprint: existing.certFingerprint,
-      lastKnownIp: advertisement.ip ?? existing.lastKnownIp,
-      lastNoiseEpochMs: existing.lastNoiseEpochMs,
+    updated[index] = existing.copyWith(
+      lastKnownIp: advertisement.ip,
+      mdnsHostname: advertisement.mdnsHostname,
       lastSeenEpochMs: nowMs,
       controlPort: advertisement.controlPort,
       pairingPort: advertisement.pairingPort,
       serviceVersion: advertisement.version,
       transport: advertisement.transport,
-      addedAtEpochSec: existing.addedAtEpochSec,
     );
     state = AsyncData(updated);
     await ref.read(trustedMonitorsRepoProvider).save(updated);
@@ -1250,19 +1270,7 @@ class TrustedMonitorsController extends AsyncNotifier<List<TrustedMonitor>> {
     if (index == -1) return;
     final existing = current[index];
     final updated = [...current];
-    updated[index] = TrustedMonitor(
-      remoteDeviceId: existing.remoteDeviceId,
-      monitorName: existing.monitorName,
-      certFingerprint: existing.certFingerprint,
-      lastKnownIp: existing.lastKnownIp,
-      lastNoiseEpochMs: timestampMs,
-      lastSeenEpochMs: existing.lastSeenEpochMs,
-      controlPort: existing.controlPort,
-      pairingPort: existing.pairingPort,
-      serviceVersion: existing.serviceVersion,
-      transport: existing.transport,
-      addedAtEpochSec: existing.addedAtEpochSec,
-    );
+    updated[index] = existing.copyWith(lastNoiseEpochMs: timestampMs);
     state = AsyncData(updated);
     await ref.read(trustedMonitorsRepoProvider).save(updated);
   }
@@ -1324,7 +1332,7 @@ final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
       'seenCount=${seen.length}',
     );
     if (event.isOnline) {
-      if (event.advertisement.ip != null) {
+      if (ref.read(roleProvider) != DeviceRole.monitor) {
         unawaited(
           ref
               .read(trustedMonitorsProvider.notifier)
@@ -1365,6 +1373,20 @@ final mdnsBrowseProvider = StreamProvider.autoDispose<List<MdnsAdvertisement>>((
   });
 
   return controller.stream;
+});
+
+final localMdnsHostnameProvider = Provider.autoDispose<String?>((ref) {
+  if (!ref.watch(monitoringStatusProvider)) return null;
+  final identity = ref.watch(identityProvider).asData?.value;
+  if (identity == null) return null;
+  final services = ref.watch(mdnsBrowseProvider).asData?.value ?? const [];
+  for (final service in services) {
+    if (service.remoteDeviceId == identity.deviceId &&
+        service.certFingerprint == identity.certFingerprint) {
+      return service.mdnsHostname;
+    }
+  }
+  return null;
 });
 
 final discoveredMonitorsProvider = Provider<List<MdnsAdvertisement>>((ref) {

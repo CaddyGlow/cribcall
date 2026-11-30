@@ -46,8 +46,9 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
   bool _drawerShownFromRoute = false;
   bool _drawerCurrentlyOpen = false;
 
-  bool get _isAndroid =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get _isMobile => !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   @override
   void initState() {
@@ -153,7 +154,7 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
 
     if (!mounted) return;
     if (readyValues == null) {
-      if (_isAndroid) {
+      if (_isMobile) {
         _log('_refreshAdvertisement: waiting for identity/appSession, will retry');
         _scheduleRefresh(delay: const Duration(seconds: 1));
         return;
@@ -233,9 +234,9 @@ class _MonitorDashboardState extends ConsumerState<MonitorDashboard> {
       );
     }
 
-    if (!_isAndroid) return null;
+    if (!_isMobile) return null;
 
-    _log('_refreshAdvertisement: waiting for identity/appSession on Android');
+    _log('_refreshAdvertisement: waiting for mobile identity/appSession');
     try {
       await Future.wait([
         if (!identity.hasValue) ref.read(identityProvider.future),
@@ -375,7 +376,7 @@ class _MonitoringControlsCard extends ConsumerWidget {
     return CcCard(
       title: monitoringEnabled ? 'Monitoring ON' : 'Monitoring OFF',
       subtitle:
-          'Runs sound detection locally. No audio leaves the device unless a trusted listener opens a stream.',
+          'Saves detections locally. Paired viewers can review journal recordings and start a live stream.',
       badge: monitoringEnabled ? 'Live' : 'Stopped',
       badgeColor: monitoringEnabled ? AppColors.success : AppColors.warning,
       trailing: Switch(
@@ -606,6 +607,7 @@ class _PairingIdentityCard extends ConsumerWidget {
     final appSession = ref.watch(appSessionProvider);
     final serviceBuilder = ref.watch(serviceIdentityProvider);
     final pairingServer = ref.watch(pairingServerProvider);
+    final hostname = ref.watch(localMdnsHostnameProvider);
 
     return CcCard(
       title: 'Pairing & identity',
@@ -626,6 +628,8 @@ class _PairingIdentityCard extends ConsumerWidget {
           error: (err, st) =>
               const CcMetricRow(label: 'Device fingerprint', value: 'error'),
         ),
+        if (hostname != null)
+          CcMetricRow(label: 'mDNS hostname', value: hostname),
         Row(
           children: [
             Expanded(
@@ -649,16 +653,16 @@ class _PairingIdentityCard extends ConsumerWidget {
                   }
                   final deviceName = appSession.requireValue.deviceName;
                   final ips = await getLocalIpAddresses();
-                  final payload = serviceBuilder.qrPayloadString(
-                    identity: identity.requireValue,
-                    monitorName: deviceName,
-                    ips: ips,
-                    pairingToken: pairingToken,
-                  );
                   if (!context.mounted) return;
                   showPairingQrSheet(
                     context,
-                    payload: payload,
+                    payloadForHostname: (host) => serviceBuilder.qrPayloadString(
+                      identity: identity.requireValue,
+                      monitorName: deviceName,
+                      ips: ips,
+                      mdnsHostname: host,
+                      pairingToken: pairingToken,
+                    ),
                   );
                 },
                 icon: const Icon(Icons.qr_code),

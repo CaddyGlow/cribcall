@@ -110,6 +110,7 @@ void registerAllServices(ServiceCoordinator coordinator, Ref ref) {
                     .broadcastNoiseEvent(
                       timestampMs: event.timestampMs,
                       peakLevel: event.peakLevel,
+                      matchesThreshold: event.matchesThreshold,
                     );
               },
             );

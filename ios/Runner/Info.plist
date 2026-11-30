@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Cribcall</string>
+	<string>CribCall</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -48,9 +48,20 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>remote-notification</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>CribCall uses the camera to show the room and scan pairing codes.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSMotionUsageDescription</key>
+	<string>CribCall shows the room phone’s motion sensors when a paired viewer requests its status.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CribCall needs microphone access to monitor sounds</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Allow the paired viewer to see the name and access point of this iPhone’s Wi-Fi network in monitor status.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>CribCall uses the local network to connect monitors and listeners</string>
 	<key>NSBonjourServices</key>
