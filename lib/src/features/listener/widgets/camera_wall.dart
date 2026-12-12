@@ -501,8 +501,17 @@ class _MonitorFeedsState extends ConsumerState<_MonitorFeeds> {
       if (stream.remoteStream != null) stream.remoteStream!,
       if (stream.otherStream != null) stream.otherStream!,
     ];
+    String lens(int index) => index == 0 ? 'rear' : 'front';
     String lensKey(int index) =>
-        '${widget.monitor.remoteDeviceId}.${index == 0 ? "rear" : "front"}';
+        '${widget.monitor.remoteDeviceId}.${lens(index)}';
+    // A monitor with a single camera (such as a desktop webcam) has no lens
+    // worth naming; phones report a switchable or concurrent pair.
+    final namedLenses =
+        stream.mediaType == 'audio_dual_video' ||
+        stream.canSwitchCamera ||
+        feeds.length > 1;
+    String? lensLabel(int index) =>
+        namedLenses ? cameraName(lens(index)) : null;
     final visible = feeds
         .where((feed) => !hiddenFeeds.contains(lensKey(feeds.indexOf(feed))))
         .toList();
@@ -656,7 +665,9 @@ class _MonitorFeedsState extends ConsumerState<_MonitorFeeds> {
                                     padding: const EdgeInsets.all(1),
                                     child: WallCameraTile(
                                       key: ValueKey(feed.id),
-                                      cameraNumber: feeds.indexOf(feed) + 1,
+                                      cameraName:
+                                          lensLabel(feeds.indexOf(feed)) ??
+                                          'Camera',
                                       cameraKey: lensKey(feeds.indexOf(feed)),
                                       recording: recording.contains(
                                         feed.getVideoTracks().firstOrNull?.id,
@@ -684,6 +695,7 @@ class _MonitorFeedsState extends ConsumerState<_MonitorFeeds> {
                                       video: LiveVideo(
                                         zoomEnabled: false,
                                         cameraKey: lensKey(feeds.indexOf(feed)),
+                                        label: lensLabel(feeds.indexOf(feed)),
                                         stream: feed,
                                         resolution:
                                             control

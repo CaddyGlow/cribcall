@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Name each live camera feed (Rear camera or Front camera) on the monitor card and in All cameras, and use the same names in the live events list.
+
 - Keep the iPhone monitor awake during live video and tell viewers to unlock it when starting video in the background. Audio-only monitoring still allows Auto-Lock.
 
 - Listen to several paired rooms together with **Listen to all** or **All cameras**. Each room has its own mute control.

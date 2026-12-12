@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import 'camera_zoom.dart';
+import 'live_video.dart';
 
 String wallEventLabel(Map<String, dynamic> event) {
   final label =
       event['label'] ??
       (event['kind'] == 'face' ? 'Face detected' : 'Sound detected');
+  final camera = event['camera'];
   return [
     label,
     event['name'],
-    event['camera'],
+    camera is String ? cameraName(camera) ?? camera : null,
   ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
 }
 
@@ -27,7 +29,7 @@ class WallCameraTile extends StatelessWidget {
   const WallCameraTile({
     super.key,
     this.cameraKey = '',
-    required this.cameraNumber,
+    required this.cameraName,
     required this.recording,
     required this.busy,
     required this.onHide,
@@ -35,7 +37,7 @@ class WallCameraTile extends StatelessWidget {
     required this.video,
   });
   final String cameraKey;
-  final int cameraNumber;
+  final String cameraName;
   final bool recording, busy;
   final VoidCallback onHide, onRecord;
   final Widget video;
@@ -48,7 +50,7 @@ class WallCameraTile extends StatelessWidget {
       color: Colors.black54,
       borderRadius: BorderRadius.circular(5),
       child: PopupMenuButton<String>(
-        tooltip: 'Camera $cameraNumber controls',
+        tooltip: '$cameraName controls',
         iconSize: 19,
         color: Theme.of(context).colorScheme.surface,
         icon: Icon(

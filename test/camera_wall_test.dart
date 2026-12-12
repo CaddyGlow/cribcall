@@ -39,7 +39,7 @@ void main() {
       home: WallCameraTile(
         key: ValueKey(lens),
         cameraKey: lens,
-        cameraNumber: 1,
+        cameraName: 'Rear camera',
         recording: false,
         busy: false,
         onHide: () {},
@@ -53,7 +53,7 @@ void main() {
         .value
         .getMaxScaleOnAxis();
     await tester.pumpWidget(tile('phone.rear'));
-    await tester.tap(find.byTooltip('Camera 1 controls'));
+    await tester.tap(find.byTooltip('Rear camera controls'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Toggle 2× zoom'));
     await tester.pumpAndSettle();
@@ -78,7 +78,7 @@ void main() {
         home: Scaffold(
           body: StatefulBuilder(
             builder: (context, update) => WallCameraTile(
-              cameraNumber: 2,
+              cameraName: 'Front camera',
               recording: recording,
               busy: false,
               video: const ColoredBox(color: Colors.black),
@@ -90,7 +90,7 @@ void main() {
       ),
     );
     Future<void> choose(String label) async {
-      await tester.tap(find.byTooltip('Camera 2 controls'));
+      await tester.tap(find.byTooltip('Front camera controls'));
       await tester.pumpAndSettle();
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
@@ -119,7 +119,15 @@ void main() {
         'name': 'Person',
         'camera': 'rear',
       }),
-      'Face detected · Person · rear',
+      'Face detected · Person · Rear camera',
+    );
+    expect(
+      wallEventLabel({'label': 'Motion detected', 'camera': 'front'}),
+      'Motion detected · Front camera',
+    );
+    expect(
+      wallEventLabel({'label': 'Motion detected', 'camera': 'usb'}),
+      'Motion detected · usb',
     );
     expect(wallEventLabel({'peak': 80}), 'Sound detected');
     expect(

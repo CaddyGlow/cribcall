@@ -10,6 +10,13 @@ import 'video_resolution_control.dart';
 import 'android_camera_image.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+/// Viewer-facing name of a monitor lens (`rear` or `front`).
+String? cameraName(String? lens) => switch (lens) {
+  'rear' => 'Rear camera',
+  'front' => 'Front camera',
+  _ => null,
+};
+
 class LiveVideo extends StatefulWidget {
   const LiveVideo({
     super.key,
@@ -19,8 +26,12 @@ class LiveVideo extends StatefulWidget {
     this.resolution,
     this.cameraKey = '',
     this.zoomEnabled = true,
+    this.label,
   });
   final String cameraKey;
+
+  /// Camera name shown in the top-left corner, such as `Rear camera`.
+  final String? label;
   final VideoResolutionRequest? resolution;
   final bool zoomEnabled;
 
@@ -369,8 +380,17 @@ class _LiveVideoState extends State<LiveVideo> {
                   Positioned(
                     top: 6,
                     left: 6,
+                    right: 48,
                     child: IgnorePointer(
-                      child: StreamResolution(renderer: _renderer),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: [
+                          if (widget.label != null)
+                            VideoBadge(text: widget.label!, emphasized: true),
+                          StreamResolution(renderer: _renderer),
+                        ],
+                      ),
                     ),
                   ),
                   Positioned(
@@ -436,21 +456,46 @@ class StreamResolution extends StatelessWidget {
     builder: (_, frame, _) {
       if (frame.width <= 0 || frame.height <= 0) return const SizedBox.shrink();
       final width = frame.width.toInt(), height = frame.height.toInt();
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: Colors.black87,
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Text(
-            '${width} × ${height}',
-            semanticsLabel: 'Stream resolution $width by $height pixels',
-            style: const TextStyle(color: Colors.white, fontSize: 12),
-          ),
-        ),
+      return VideoBadge(
+        text: '$width × $height',
+        semanticsLabel: 'Stream resolution $width by $height pixels',
       );
     },
+  );
+}
+
+/// Small caption drawn over a live camera picture.
+class VideoBadge extends StatelessWidget {
+  const VideoBadge({
+    super.key,
+    required this.text,
+    this.semanticsLabel,
+    this.emphasized = false,
+  });
+  final String text;
+  final String? semanticsLabel;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.black87,
+      borderRadius: BorderRadius.circular(4),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      child: Text(
+        text,
+        semanticsLabel: semanticsLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: emphasized ? FontWeight.w600 : null,
+        ),
+      ),
+    ),
   );
 }
 

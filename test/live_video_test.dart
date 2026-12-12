@@ -230,6 +230,7 @@ void main() {
               Expanded(
                 child: LiveVideo(
                   stream: _CameraStream(camera),
+                  label: cameraName(camera),
                   light: (track, level) async {
                     lightRequests.add((track, level));
                     if (level == 3) await firstLight.future;
@@ -246,6 +247,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Front camera'), findsOneWidget);
+    expect(find.text('Rear camera'), findsOneWidget);
     final viewers = find.byType(InteractiveViewer);
     expect(viewers, findsNWidgets(2));
     double scale(Finder view) => tester

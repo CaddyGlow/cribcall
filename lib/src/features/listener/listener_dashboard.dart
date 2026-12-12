@@ -1124,10 +1124,15 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
               const SizedBox(height: 12),
               LayoutBuilder(
                 builder: (_, bounds) {
+                  final lens = _front ? 'front' : 'rear';
+                  final namedLenses =
+                      stream.mediaType == 'audio_dual_video' ||
+                      stream.canSwitchCamera ||
+                      stream.otherStream != null;
                   final feeds = [
                     LiveVideo(
-                      cameraKey:
-                          '${monitor.remoteDeviceId}.${_front ? "front" : "rear"}',
+                      cameraKey: '${monitor.remoteDeviceId}.$lens',
+                      label: namedLenses ? cameraName(lens) : null,
                       key: ValueKey((
                         stream.sessionId,
                         stream.remoteStream!.id,
@@ -1149,6 +1154,7 @@ class _ListenerDashboardState extends ConsumerState<ListenerDashboard> {
                     if (stream.otherStream != null)
                       LiveVideo(
                         cameraKey: '${monitor.remoteDeviceId}.front',
+                        label: cameraName('front'),
                         key: ValueKey((
                           stream.sessionId,
                           stream.otherStream!.id,
