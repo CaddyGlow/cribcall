@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix the Android monitor crashing about 6 hours after monitoring starts, which left viewers unable to connect until the app was reopened. Its background services no longer use the time-limited data sync type.
+
 - Name each live camera feed (Rear camera or Front camera) on the monitor card and in All cameras, and use the same names in the live events list.
 
 - Keep the iPhone monitor awake during live video and tell viewers to unlock it when starting video in the background. Audio-only monitoring still allows Auto-Lock.

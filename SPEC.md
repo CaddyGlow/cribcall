@@ -271,7 +271,7 @@
 
 - FR6.1: Monitor uses platform-appropriate background strategies:
   - Android: Foreground service (`AudioCaptureService`) with microphone type.
-  - Android 15+: Falls back to `dataSync` foreground service type if microphone FGS denied.
+  - Android 15+: Falls back to `connectedDevice` foreground service type if microphone FGS denied.
   - Linux: Standard app process (minimize to tray optional).
 
 - FR6.2: Monitor service handles:
@@ -762,12 +762,13 @@ final config = RTCConfiguration(
 **Android (Monitor)**
 
 - `AudioCaptureService`: Foreground service with `FOREGROUND_SERVICE_TYPE_MICROPHONE`.
-  - Android 15+: Falls back to `FOREGROUND_SERVICE_TYPE_DATA_SYNC` if mic FGS denied.
+  - Android 15+: Falls back to `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE` if mic FGS denied.
   - Persistent notification: "Monitoring {monitorName}".
   - Captures audio via `AudioRecord`.
   - Advertises via NsdManager.
 
-- `MonitorService`: Foreground service with `FOREGROUND_SERVICE_TYPE_DATA_SYNC`.
+- `MonitorService`: Foreground service with `FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE` (plus `CAMERA` when permitted).
+  - Never use `dataSync` or `mediaProcessing`: Android 15 stops them after 6 hours per day and crashes the app if they keep running.
   - Hosts mTLS WebSocket server.
   - Manages trusted peer connections.
 

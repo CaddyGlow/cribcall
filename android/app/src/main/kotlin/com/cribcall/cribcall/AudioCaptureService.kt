@@ -157,7 +157,7 @@ class AudioCaptureService : Service() {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val type = if (recording) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    else ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 startForeground(NOTIFICATION_ID, notification, type)
             } else {
                 startForeground(NOTIFICATION_ID, notification)

@@ -121,7 +121,9 @@ class MonitorService : Service() {
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            // Not dataSync: Android 15 limits it to 6 hours a day and crashes the
+            // app when the limit passes, taking the control server down overnight.
+            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             if (cameraAllowed()) {
                 try {
                     startForeground(NOTIFICATION_ID, notification, baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
